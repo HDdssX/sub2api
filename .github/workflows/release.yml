@@ -114,8 +114,46 @@ jobs:
           path: backend/internal/web/dist/
           retention-days: 1
 
+  build-native-transport:
+    needs: [prepare]
+    runs-on: ${{ matrix.goos == 'darwin' && 'macos-15' || matrix.goos == 'windows' && 'windows-latest' || matrix.goarch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+      - name: Build Linux transport
+        if: matrix.goos == 'linux'
+        run: docker buildx build --target codex-transport-artifact --output type=local,dest=native-artifact .
+      - name: Build macOS or Windows transport
+        if: matrix.goos != 'linux'
+        shell: bash
+        env:
+          TARGET_OS: ${{ matrix.goos }}
+          TARGET_ARCH: ${{ matrix.goarch }}
+        run: |
+          set -eu
+          case "$TARGET_OS/$TARGET_ARCH" in
+            darwin/amd64) target=x86_64-apple-darwin; suffix='' ;;
+            darwin/arm64) target=aarch64-apple-darwin; suffix='' ;;
+            windows/amd64) target=x86_64-pc-windows-msvc; suffix=.exe ;;
+            *) exit 1 ;;
+          esac
+          rustup toolchain install 1.100.0 --profile minimal --target "$target"
+          cargo +1.100.0 build --locked --release --manifest-path backend/codex-transport/Cargo.toml --target "$target" --target-dir native-build
+          mkdir -p native-artifact
+          cp "native-build/$target/release/sub2api-codex-transport$suffix" native-artifact/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-native-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: native-artifact/
+          if-no-files-found: error
+          retention-days: 1
+
   build-binaries:
-    needs: [prepare, build-frontend]
+    needs: [prepare, build-frontend, build-native-transport]
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -162,6 +200,12 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install -r "$RUNNER_TEMP/release-tools/requirements-release.txt"
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-native-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: .
+      - name: Restore transport executable permission
+        run: chmod 0755 sub2api-codex-transport*
       - name: Select one GoReleaser target
         env:
           TARGET_OS: ${{ matrix.goos }}

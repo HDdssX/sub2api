@@ -1539,6 +1539,16 @@ func (a *Account) IsOpenAIApiKey() bool {
 	return a.IsOpenAI() && a.Type == AccountTypeAPIKey
 }
 
+// The issuance marker selects the built-in endpoint. Authentication still
+// uses the complete key, and explicit provider URLs retain precedence.
+func (a *Account) isFedRAMPOpenAIProjectKey() bool {
+	if !a.IsOpenAIApiKey() {
+		return false
+	}
+	key := strings.TrimSpace(a.GetOpenAIApiKey())
+	return strings.HasPrefix(key, "sk-proj-fedramp-") || strings.HasPrefix(key, "sk-svcacct-fedramp-")
+}
+
 // GetOpenAIBaseURL 解析 OpenAI 协议族账号的上游 base_url。
 // 适用 openai、国产 OpenAI 兼容供应商（kimi/zhipu/deepseek）与 OpenCode Go；
 // grok 走 GetGrokBaseURL，此处对 grok 返回 "" 以保持原有行为。
@@ -1559,6 +1569,9 @@ func (a *Account) GetOpenAIBaseURL() string {
 		}
 	}
 	// 平台默认 base_url：多协议供应商按 account_mode 查 provider profile。
+	if a.isFedRAMPOpenAIProjectKey() {
+		return "https://gov.api.openai.com"
+	}
 	if baseURL := a.defaultProviderBaseURL(APIProtocolChatCompletions); baseURL != "" {
 		return baseURL
 	}

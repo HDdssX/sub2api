@@ -14,6 +14,44 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestOpenAIWSUpgradeRefusalIsScopedToAuthenticatedSession(t *testing.T) {
+	client := func(apiKeyID int64, session string) *gin.Context {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
+		c.Request.Header.Set("Session-Id", session)
+		c.Set("api_key", &APIKey{ID: apiKeyID})
+		return c
+	}
+	cache := &stubGatewayCache{}
+	writer := &OpenAIGatewayService{cache: cache}
+	reader := &OpenAIGatewayService{cache: cache}
+	account := &Account{ID: 1, Platform: PlatformOpenAI}
+	original := client(7, "session-a")
+	for _, code := range []int{http.StatusUnauthorized, http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+		writer.RememberWSUpgradeRefusal(original, account, &openAIWSDialError{StatusCode: code})
+		require.False(t, reader.HasWSUpgradeRefusal(original))
+	}
+	refused := NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "upgrade rejected", &openAIWSDialError{StatusCode: http.StatusUpgradeRequired})
+	writer.RememberWSUpgradeRefusal(original, account, refused)
+	require.True(t, writer.HasWSUpgradeRefusal(original))
+	require.True(t, reader.HasWSUpgradeRefusal(original))
+	for _, other := range []*gin.Context{client(8, "session-a"), client(7, "session-b"), client(7, ""), client(0, "session-a")} {
+		require.False(t, reader.HasWSUpgradeRefusal(other))
+	}
+	// A client-supplied previous_response_id cannot act as a transport signal.
+	accountID, err := reader.getOpenAIWSStateStore().GetResponseAccount(t.Context(), 0, openAIWSUpgradeRetryKey(original))
+	require.NoError(t, err)
+	require.Zero(t, accountID)
+}
+
+func TestOpenAIWSUpgradeRefusalExpires(t *testing.T) {
+	store := NewOpenAIWSStateStore(nil)
+	require.NoError(t, store.BindUpgradeRefusal(t.Context(), 1, "session", 3, 40*time.Millisecond))
+	require.True(t, store.HasUpgradeRefusal(t.Context(), 1, "session"))
+	require.False(t, store.HasUpgradeRefusal(t.Context(), 2, "session"))
+	require.Eventually(t, func() bool { return !store.HasUpgradeRefusal(t.Context(), 1, "session") }, time.Second, 10*time.Millisecond)
+}
+
 func TestClassifyOpenAIWSAcquireError(t *testing.T) {
 	t.Run("dial_426_upgrade_required", func(t *testing.T) {
 		err := &openAIWSDialError{StatusCode: 426, Err: errors.New("upgrade required")}

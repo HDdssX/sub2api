@@ -9,11 +9,56 @@
 
 ARG NODE_IMAGE=node:24-alpine
 ARG GOLANG_IMAGE=golang:1.27.4-alpine
+ARG RUST_IMAGE=rust:1.100-alpine
 ARG ALPINE_IMAGE=alpine:3.21
 ARG POSTGRES_IMAGE=postgres:18-alpine
 ARG GOPROXY=https://goproxy.cn,direct
 ARG GOSUMDB=sum.golang.google.cn
 ARG NPM_CONFIG_REGISTRY=
+
+FROM ${RUST_IMAGE} AS codex-transport-builder
+RUN apk add --no-cache build-base cmake perl git pkgconf openssl-dev openssl-libs-static
+WORKDIR /src
+COPY backend/codex-transport/ ./
+ENV OPENSSL_STATIC=1
+ARG TARGETARCH
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    --mount=type=cache,id=codex-transport-target-${TARGETARCH},target=/src/target \
+    cargo build --locked --release && cp target/release/sub2api-codex-transport /usr/local/bin/
+
+FROM scratch AS codex-transport-artifact
+COPY --from=codex-transport-builder /usr/local/bin/sub2api-codex-transport /sub2api-codex-transport
+
+# Official CLI for the optional isolated Responses worker.
+FROM --platform=$BUILDPLATFORM ${ALPINE_IMAGE} AS codex-binary
+ARG TARGETARCH
+RUN apk add --no-cache curl zstd
+RUN set -eu; \
+    case "$TARGETARCH" in \
+      amd64) arch=x86_64; digest=5aa4a4b9e98f1ab92137ff4dfc8eeb4972b57e2d0b51a5c144990756bf7bbdc2 ;; \
+      arm64) arch=aarch64; digest=93489de9e3dff9b12da480007319f950f67b9292cefa6484908d27cdce1b60cb ;; \
+      *) echo "Unsupported Codex architecture: $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    curl -fSL --retry 3 -o /tmp/codex.zst "https://github.com/openai/codex/releases/download/rust-v0.173.0/codex-${arch}-unknown-linux-musl.zst"; \
+    echo "$digest  /tmp/codex.zst" | sha256sum -c -; \
+    zstd -dc /tmp/codex.zst > /usr/local/bin/codex; chmod 0755 /usr/local/bin/codex
+
+FROM --platform=$BUILDPLATFORM ${GOLANG_IMAGE} AS codex-relay-builder
+ARG TARGETARCH
+WORKDIR /src
+COPY backend/go.mod ./
+COPY backend/cmd/codex-relay ./cmd/codex-relay
+COPY backend/internal/pkg/codexcli ./internal/pkg/codexcli
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -trimpath -o /codex-relay ./cmd/codex-relay
+
+FROM ${ALPINE_IMAGE} AS codex-relay
+RUN apk add --no-cache ca-certificates && mkdir -p /run/sub2api-codex && \
+    chown 1000:1000 /run/sub2api-codex && chmod 0700 /run/sub2api-codex
+COPY --from=codex-binary /usr/local/bin/codex /usr/local/bin/codex
+COPY --from=codex-relay-builder /codex-relay /usr/local/bin/codex-relay
+USER 1000:1000
+ENTRYPOINT ["/usr/local/bin/codex-relay"]
 
 # -----------------------------------------------------------------------------
 # Stage 1: Frontend Builder
@@ -139,11 +184,12 @@ RUN addgroup -g 1000 sub2api && \
 WORKDIR /app
 
 # Copy binary/resources with ownership to avoid extra full-layer chown copy
+COPY --from=codex-transport-builder /usr/local/bin/sub2api-codex-transport /usr/local/bin/sub2api-codex-transport
 COPY --from=backend-builder --chown=sub2api:sub2api /app/sub2api /app/sub2api
 COPY --from=backend-builder --chown=sub2api:sub2api /app/backend/resources /app/resources
 
 # Create data directory
-RUN mkdir -p /app/data && chown sub2api:sub2api /app/data
+RUN mkdir -p /app/data /run/sub2api-codex && chown sub2api:sub2api /app/data /run/sub2api-codex && chmod 0700 /run/sub2api-codex
 
 # Copy entrypoint script (fixes volume permissions then drops to sub2api)
 COPY deploy/docker-entrypoint.sh /app/docker-entrypoint.sh

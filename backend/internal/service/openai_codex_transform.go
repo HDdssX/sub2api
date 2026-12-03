@@ -5,9 +5,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai/codexcatalog"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -100,6 +102,7 @@ type codexOAuthTransformOptions struct {
 	IsCompact                           bool
 	SkipDefaultInstructions             bool
 	PreserveToolCallIDs                 bool
+	PreserveDeclarationIDs              bool
 	OmitPromotedSystemMessagesFromInput bool
 	// ResponsesLite selects where an injected hosted tool is declared.
 	ResponsesLite bool
@@ -333,12 +336,13 @@ func applyCodexOAuthTransformWithOptions(reqBody map[string]any, opts codexOAuth
 			input = normalizedInput
 			result.Modified = true
 		}
-		input = filterCodexInputWithOptions(input, codexInputFilterOptions{
-			PreserveReferences: needsToolContinuation,
-			PreserveCallIDs:    opts.PreserveToolCallIDs,
+		filtered := filterCodexInputWithOptions(input, codexInputFilterOptions{
+			PreserveReferences:     needsToolContinuation,
+			PreserveCallIDs:        opts.PreserveToolCallIDs,
+			PreserveDeclarationIDs: opts.PreserveDeclarationIDs,
 		})
-		reqBody["input"] = input
-		result.Modified = true
+		reqBody["input"] = filtered
+		result.Modified = result.Modified || !reflect.DeepEqual(input, filtered)
 	} else if inputStr, ok := reqBody["input"].(string); ok {
 		// ChatGPT codex endpoint requires input to be a list, not a string.
 		// Convert string input to the expected message array format.
@@ -1262,6 +1266,9 @@ func normalizeOpenAIModelForUpstream(account *Account, model string) string {
 }
 
 func SupportsVerbosity(model string) bool {
+	if supported, known := codexcatalog.SupportsVerbosity(model); known {
+		return supported
+	}
 	if !strings.HasPrefix(model, "gpt-") {
 		return true
 	}
@@ -1535,8 +1542,9 @@ func isInstructionsEmpty(reqBody map[string]any) bool {
 }
 
 type codexInputFilterOptions struct {
-	PreserveReferences bool
-	PreserveCallIDs    bool
+	PreserveReferences     bool
+	PreserveCallIDs        bool
+	PreserveDeclarationIDs bool
 }
 
 // filterCodexInput 按需过滤 item_reference 与 id。
@@ -1690,7 +1698,10 @@ func normalizeCodexAdditionalToolsIDsBody(body []byte) ([]byte, bool, error) {
 func filterCodexInputWithOptions(input []any, opts codexInputFilterOptions) []any {
 	filtered := make([]any, 0, len(input))
 	referenceIDMappings := codexItemReferenceIDMappings(input, opts.PreserveCallIDs)
-	additionalToolsIDMappings := codexAdditionalToolsIDMappings(input)
+	var additionalToolsIDMappings map[string]string
+	if !opts.PreserveDeclarationIDs {
+		additionalToolsIDMappings = codexAdditionalToolsIDMappings(input)
+	}
 	inputItemIDs := codexInputItemIDs(input)
 	inputCallIDs := codexInputCallIDs(input)
 	for _, item := range input {
@@ -1808,7 +1819,7 @@ func filterCodexInputWithOptions(input []any, opts codexInputFilterOptions) []an
 			}
 		}
 
-		if !isCodexToolCallItemType(typ) {
+		if _, hasCallID := m["call_id"]; hasCallID && !isCodexToolCallItemType(typ) {
 			ensureCopy()
 			delete(newItem, "call_id")
 		}
@@ -1839,7 +1850,7 @@ func filterCodexInputWithOptions(input []any, opts codexInputFilterOptions) []an
 					newItem["id"] = normalizedID
 				}
 			}
-		} else if !opts.PreserveReferences {
+		} else if _, hasID := m["id"]; !opts.PreserveReferences && hasID {
 			ensureCopy()
 			delete(newItem, "id")
 		} else if id, ok := m["id"].(string); ok && shouldStripOpenAIResponsesInputItemID(typ, id) {

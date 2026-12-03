@@ -66,6 +66,9 @@ dockers:
     extra_files:
       - deploy/docker-entrypoint.sh
       - backend/resources
+      - backend/codex-transport/Cargo.toml
+      - backend/codex-transport/Cargo.lock
+      - backend/codex-transport/src
     build_flag_templates:
       - "--platform=linux/amd64"
       - "--label=org.opencontainers.image.version={{ .Version }}"
@@ -82,6 +85,9 @@ dockers:
     extra_files:
       - deploy/docker-entrypoint.sh
       - backend/resources
+      - backend/codex-transport/Cargo.toml
+      - backend/codex-transport/Cargo.lock
+      - backend/codex-transport/src
     build_flag_templates:
       - "--platform=linux/arm64"
       - "--label=org.opencontainers.image.version={{ .Version }}"
@@ -98,6 +104,9 @@ dockers:
     extra_files:
       - deploy/docker-entrypoint.sh
       - backend/resources
+      - backend/codex-transport/Cargo.toml
+      - backend/codex-transport/Cargo.lock
+      - backend/codex-transport/src
     build_flag_templates:
       - "--platform=linux/amd64"
       - "--label=org.opencontainers.image.version={{ .Version }}"
@@ -114,6 +123,9 @@ dockers:
     extra_files:
       - deploy/docker-entrypoint.sh
       - backend/resources
+      - backend/codex-transport/Cargo.toml
+      - backend/codex-transport/Cargo.lock
+      - backend/codex-transport/src
     build_flag_templates:
       - "--platform=linux/arm64"
       - "--label=org.opencontainers.image.version={{ .Version }}"

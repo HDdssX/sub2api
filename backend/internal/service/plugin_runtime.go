@@ -275,6 +275,10 @@ func (r *pluginRuntime) roundTrip(ctx context.Context, request *http.Request, pr
 	if request == nil || request.URL == nil || account == nil {
 		return nil, errors.New("插件出站请求参数不完整")
 	}
+	request, err := PrepareOpenAIWireRequest(request)
+	if err != nil {
+		return nil, err
+	}
 	streamCtx, cancel := context.WithCancel(ctx)
 	stream, err := r.api.Forward(streamCtx)
 	if err != nil {
@@ -359,6 +363,8 @@ type PluginTransportError struct {
 	Message     string
 	RequestSent bool
 }
+
+func (e *PluginTransportError) MayHaveReachedUpstream() bool { return e != nil && e.RequestSent }
 
 func (e *PluginTransportError) Error() string {
 	if e == nil {

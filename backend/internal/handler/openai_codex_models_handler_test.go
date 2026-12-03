@@ -292,6 +292,44 @@ func TestCodexModelsAPIKeyCacheDoesNotLeakGroupFilters(t *testing.T) {
 	require.True(t, sawGroupB)
 }
 
+func TestCodexModelsNativeRefreshChecksCurrentCatalogBeforeClientETag(t *testing.T) {
+	for _, kind := range []string{service.AccountTypeAPIKey, service.AccountTypeOAuth} {
+		t.Run(kind, func(t *testing.T) {
+			account := service.Account{ID: 1, Platform: service.PlatformOpenAI, Type: kind,
+				Status: service.StatusActive, Schedulable: true, Concurrency: 1,
+				Credentials: map[string]any{"api_key": "sk-test", "access_token": "local-token"}}
+			catalog := func(name string) string {
+				return fmt.Sprintf(`{"models":[{"slug":"gpt-5.6-sol","display_name":%q},{"slug":"hidden-from-group"}]}`, name)
+			}
+			upstream := &codexModelsPinnedHTTPUpstream{bodies: map[int64]string{account.ID: catalog("First name")}}
+			handler := newPinnedCodexTestHandler([]service.Account{account}, upstream, 1)
+			group := &service.Group{ID: 16, Platform: service.PlatformOpenAI,
+				ModelAllowlist: service.GroupModelAllowlist{Enabled: true, Models: []string{"gpt-5.6-sol"}}}
+
+			first := performCodexModelsRequestForGroup(t, handler, group, "")
+			require.Equal(t, http.StatusOK, first.Code, first.Body.String())
+			require.Equal(t, []string{"gpt-5.6-sol"}, codexHandlerManifestSlugs(t, first))
+			require.Contains(t, first.Body.String(), "First name")
+			oldTag := first.Header().Get("ETag")
+			require.NotEmpty(t, oldTag)
+
+			upstream.bodies[account.ID] = catalog("Updated name")
+			second := performCodexModelsRequestForGroup(t, handler, group, oldTag)
+			require.Equal(t, http.StatusOK, second.Code, second.Body.String())
+			require.Equal(t, []string{"gpt-5.6-sol"}, codexHandlerManifestSlugs(t, second))
+			require.Contains(t, second.Body.String(), "Updated name")
+			newTag := second.Header().Get("ETag")
+			require.NotEmpty(t, newTag)
+			require.NotEqual(t, oldTag, newTag)
+
+			third := performCodexModelsRequestForGroup(t, handler, group, newTag)
+			require.Equal(t, http.StatusNotModified, third.Code)
+			require.Empty(t, third.Body.Bytes())
+			require.Equal(t, []int64{1, 1, 1}, upstream.accountIDs())
+		})
+	}
+}
+
 func TestCodexModelsSupplementsConfiguredModelsWithUnmappedAccountDefaults(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	groupID := int64(44)

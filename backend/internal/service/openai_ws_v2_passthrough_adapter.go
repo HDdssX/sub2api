@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -33,6 +34,69 @@ type openAIWSClientFrameConn struct {
 	// Upstream reports its own catalog ETag; clients compare it with the ETag
 	// of the manifest the gateway served them.
 	rewriteModelsETag func([]byte) []byte
+}
+
+// The passthrough relay allows one active response. Only its first upstream
+// event can reject the schema before output has reached the client.
+type openAIWSContentMetadataConn struct {
+	openaiwsv2.FrameConn
+	mu           sync.Mutex
+	pending      []byte
+	pendingType  coderws.MessageType
+	writeTimeout time.Duration
+}
+
+func (c *openAIWSContentMetadataConn) WriteFrame(ctx context.Context, typ coderws.MessageType, payload []byte) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.pending = nil
+	if err := c.FrameConn.WriteFrame(ctx, typ, payload); err != nil {
+		return err
+	}
+	frame := parseRawJSONView(payload)
+	if frame.Get("type").Str == "response.create" && frame.Get("input.#("+codexInputMetadataField+")").Exists() {
+		c.pending, c.pendingType = bytes.Clone(payload), typ
+	}
+	return nil
+}
+
+func (c *openAIWSContentMetadataConn) ReadFrame(ctx context.Context) (coderws.MessageType, []byte, error) {
+	for {
+		typ, payload, err := c.FrameConn.ReadFrame(ctx)
+		if err != nil {
+			return typ, payload, err
+		}
+		retried, err := c.retryRejectedMetadata(ctx, payload)
+		if !retried || err != nil {
+			return typ, payload, err
+		}
+	}
+}
+
+func (c *openAIWSContentMetadataConn) retryRejectedMetadata(ctx context.Context, event []byte) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	request := c.pending
+	c.pending = nil
+	if request == nil || parseRawJSONView(event).Get("type").Str != "error" || openAIWSRejectedFieldRetryHTTPStatus(event) != http.StatusBadRequest {
+		return false, nil
+	}
+	next, reason, changed, err := normalizeOpenAIResponsesRejectedFieldRetryBody(http.StatusBadRequest, request, event)
+	if err != nil || !changed || !strings.HasPrefix(reason, codexInputMetadataField) {
+		return false, nil
+	}
+	if c.writeTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.writeTimeout)
+		defer cancel()
+	}
+	// Each retry removes the explicitly rejected field. A repeat of the same
+	// error cannot make progress, and a cancel or any other frame clears pending.
+	if err := c.FrameConn.WriteFrame(ctx, c.pendingType, next); err != nil {
+		return false, err
+	}
+	c.pending = next
+	return true, nil
 }
 
 // openAIWSPolicyEnforcingFrameConn wraps a client-side FrameConn and runs
@@ -756,7 +820,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		firstClientMessage = s.ReplaceModelInBody(firstClientMessage, capturedSessionModel)
 	}
 	firstMessageResponsesLite := isOpenAIResponsesLiteWebSocketPayload(firstClientMessage)
-	if normalized, compatibilityChanged, normalizeErr := normalizeOpenAIResponsesWebSocketCompatibilityBodyWithConfig(s.cfg, firstClientMessage, account, firstMessageResponsesLite); normalizeErr != nil {
+	if normalized, compatibilityChanged, normalizeErr := normalizeOpenAIResponsesWebSocketCompatibilityBodyWithConfig(s.cfg, c, firstClientMessage, account, firstMessageResponsesLite); normalizeErr != nil {
 		return fmt.Errorf("normalize first websocket response.create: %w", normalizeErr)
 	} else if compatibilityChanged {
 		firstClientMessage = normalized
@@ -931,6 +995,9 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	if !ok {
 		return errors.New("openai ws passthrough upstream connection does not support frame relay")
 	}
+	if account.IsOpenAIOAuthLike() {
+		upstreamFrameConn = &openAIWSContentMetadataConn{FrameConn: upstreamFrameConn, writeTimeout: s.openAIWSWriteTimeout()}
+	}
 	relayUpstreamFrameConn := &openAIWSPassthroughFirstOutputFrameConn{
 		inner:             upstreamFrameConn,
 		activeReadTimeout: s.openAIWSPassthroughIdleTimeout(),
@@ -1017,7 +1084,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			}
 			responsesLite := isResponseCreate && isOpenAIResponsesLiteWebSocketPayload(payload)
 			if isResponseCreate {
-				if normalized, compatibilityChanged, normalizeErr := normalizeOpenAIResponsesWebSocketCompatibilityBodyWithConfig(s.cfg, payload, account, responsesLite); normalizeErr != nil {
+				if normalized, compatibilityChanged, normalizeErr := normalizeOpenAIResponsesWebSocketCompatibilityBodyWithConfig(s.cfg, c, payload, account, responsesLite); normalizeErr != nil {
 					return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket request payload", normalizeErr)
 				} else if compatibilityChanged {
 					payload = normalized

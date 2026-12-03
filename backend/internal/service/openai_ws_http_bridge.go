@@ -617,7 +617,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		if buildErr != nil {
 			return nil, buildErr
 		}
-		resp, err = s.doOpenAIUpstream(upstreamReq, proxyURL, account)
+		resp, err = s.doOpenAIRelayUpstream(upstreamReq, proxyURL, account, true)
 		if err != nil {
 			if turn == 1 {
 				return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, true)
@@ -629,7 +629,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			}
 			return nil, fmt.Errorf("upstream http bridge request failed: %s", safeErr)
 		}
-		if resp.StatusCode < 400 {
+		if resp.StatusCode < http.StatusMultipleChoices {
 			break
 		}
 

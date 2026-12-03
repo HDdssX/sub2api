@@ -1075,6 +1075,70 @@ func TestOpenAIResponsesWebSocket_IngressCapacityRejected(t *testing.T) {
 	_ = response.Body.Close()
 }
 
+func TestOpenAIResponsesWebSocket_Upstream426IsReturnedOnReconnect(t *testing.T) {
+	for _, mode := range []string{"legacy", service.OpenAIWSIngressModeCtxPool, service.OpenAIWSIngressModePassthrough} {
+		t.Run(mode, func(t *testing.T) { testOpenAIWSUpgradeRefusalOnReconnect(t, mode) })
+	}
+}
+
+func testOpenAIWSUpgradeRefusalOnReconnect(t *testing.T, mode string) {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	var attempts atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts.Add(1)
+		w.WriteHeader(http.StatusUpgradeRequired)
+	}))
+	t.Cleanup(upstream.Close)
+	account := service.Account{
+		ID: 1, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey,
+		Status: service.StatusActive, Schedulable: true, Concurrency: 1,
+		Credentials: map[string]any{"api_key": "local-key", "base_url": upstream.URL},
+		Extra:       map[string]any{"openai_apikey_responses_websockets_v2_enabled": true},
+	}
+	cfg := &config.Config{RunMode: config.RunModeSimple}
+	cfg.Security.URLAllowlist.AllowInsecureHTTP = true
+	cfg.Gateway.OpenAIWS.Enabled = true
+	cfg.Gateway.OpenAIWS.APIKeyEnabled = true
+	if mode != "legacy" {
+		cfg.Gateway.OpenAIWS.ModeRouterV2Enabled = true
+		account.Extra["openai_apikey_responses_websockets_v2_mode"] = mode
+	}
+	cfg.Gateway.OpenAIWS.ResponsesWebsocketsV2 = true
+	h := newOpenAIHandlerForPreviousResponseIDValidation(t, nil)
+	h.cfg = cfg
+	h.billingCacheService = service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
+	t.Cleanup(h.billingCacheService.Stop)
+	h.gatewayService = service.NewOpenAIGatewayService(&openAIWSUsageHandlerAccountRepoStub{account: account},
+		nil, nil, nil, nil, nil, nil, cfg, nil, nil, service.NewBillingService(cfg, nil), nil,
+		h.billingCacheService, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	server := newOpenAIWSHandlerTestServer(t, h, middleware.AuthSubject{UserID: 1, Concurrency: 1})
+	t.Cleanup(server.Close)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/openai/v1/responses"
+	options := &coderws.DialOptions{HTTPHeader: http.Header{"Session-Id": {"session-a"}}}
+	first, _, err := coderws.Dial(ctx, url, options)
+	require.NoError(t, err)
+	defer first.CloseNow()
+	require.NoError(t, first.Write(ctx, coderws.MessageText, []byte(`{"type":"response.create","model":"gpt-5.1","input":"hello"}`)))
+	_, _, err = first.Read(ctx)
+	require.Error(t, err)
+	require.EqualValues(t, 1, attempts.Load())
+
+	_, response, err := coderws.Dial(ctx, url, options)
+	require.Error(t, err)
+	require.NotNil(t, response)
+	defer response.Body.Close()
+	require.Equal(t, http.StatusUpgradeRequired, response.StatusCode)
+	require.EqualValues(t, 1, attempts.Load())
+
+	options.HTTPHeader.Set("Session-Id", "session-b")
+	next, _, err := coderws.Dial(ctx, url, options)
+	require.NoError(t, err)
+	defer next.CloseNow()
+}
+
 func TestOpenAIResponsesWebSocket_IngressLeaseBackendUnavailableBeforeUpgrade(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	cache := &concurrencyCacheMock{

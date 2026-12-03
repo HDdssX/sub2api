@@ -19,9 +19,11 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/codexcli"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httpclient"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai/codexcatalog"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 	"golang.org/x/net/http2"
 	"golang.org/x/sync/singleflight"
@@ -426,9 +428,32 @@ type configuredCodexModelDescriptor struct {
 
 type codexModelMetadataOverride struct {
 	UpstreamModelMetadata
+	useBundledCatalog       bool
 	audioInput              bool
 	reasoningConflict       bool
 	inputModalitiesConflict bool
+}
+
+// Read the same offline ModelInfo that Codex loads when an official provider
+// returns only model IDs. Group aliases and live capability data are applied
+// by the caller. Custom providers retain their own compatibility defaults.
+func codexDescriptorForProvider(modelID string, useBundledCatalog bool) configuredCodexModelDescriptor {
+	if useBundledCatalog {
+		raw := codexcatalog.Lookup(modelID)
+		if raw == nil {
+			raw = codexcatalog.Lookup(getNormalizedCodexModel(modelID))
+		}
+		if raw != nil {
+			d := configuredCodexModelDescriptor{EffectiveContextWindowPercent: 95}
+			if err := json.Unmarshal(raw, &d); err != nil {
+				panic(err)
+			}
+			d.Slug = modelID
+			d.officialMetadata = raw
+			return d
+		}
+	}
+	return newConfiguredCodexModelDescriptor(modelID)
 }
 
 func newConfiguredCodexModelDescriptor(modelID string) configuredCodexModelDescriptor {
@@ -1033,9 +1058,11 @@ func buildCodexModelsManifest(
 			continue
 		}
 		seen[modelID] = struct{}{}
-		descriptor := newConfiguredCodexModelDescriptor(metadataModelID)
+		descriptor := codexDescriptorForProvider(metadataModelID, modelMetadata[modelID].useBundledCatalog)
 		descriptor.Slug = modelID
-		descriptor.SupportsSearchTool = searchToolModels[modelID]
+		if !modelMetadata[modelID].useBundledCatalog || searchToolModels[modelID] {
+			descriptor.SupportsSearchTool = searchToolModels[modelID]
+		}
 		if metadata, ok := modelMetadata[modelID]; ok {
 			applyUpstreamModelMetadataToCodexDescriptor(&descriptor, metadata)
 		}
@@ -1808,13 +1835,18 @@ func (c *openAIModelsCache) set(key string, manifest *OpenAIModelsResponse, now 
 	}
 }
 
-// FetchCodexModelsManifest fetches the live Codex models manifest from either
-// the ChatGPT backend for OAuth accounts or a custom upstream for API key accounts.
-//
-// After validating the stable top-level envelope, OAuth response bodies are
-// passed through verbatim. Custom API key manifests receive only the narrowly
-// scoped compatibility adjustments required by custom-provider Codex clients.
+// FetchCodexModelsManifest returns the account-cached source for discovery and pinned catalogs.
 func (s *OpenAIGatewayService) FetchCodexModelsManifest(ctx context.Context, account *Account, clientVersion, ifNoneMatch string) (*OpenAIModelsResponse, error) {
+	return s.fetchCodexModelsManifest(ctx, account, clientVersion, ifNoneMatch, false)
+}
+
+// RefreshCodexModelsManifest serves a Codex client's explicit catalog refresh.
+// The CLI manages its own cache for the native catalog. Custom providers retain their account cache.
+func (s *OpenAIGatewayService) RefreshCodexModelsManifest(ctx context.Context, account *Account, clientVersion string) (*OpenAIModelsResponse, error) {
+	return s.fetchCodexModelsManifest(ctx, account, clientVersion, "", true)
+}
+
+func (s *OpenAIGatewayService) fetchCodexModelsManifest(ctx context.Context, account *Account, clientVersion, ifNoneMatch string, clientRefresh bool) (*OpenAIModelsResponse, error) {
 	if account == nil {
 		return nil, infraerrors.New(http.StatusInternalServerError, "OPENAI_CODEX_MODELS_ACCOUNT_REQUIRED", "account is required")
 	}
@@ -1825,7 +1857,7 @@ func (s *OpenAIGatewayService) FetchCodexModelsManifest(ctx context.Context, acc
 
 	clientVersion = strings.TrimSpace(clientVersion)
 	if clientVersion == "" {
-		clientVersion = CodexCanonicalClientVersion()
+		clientVersion = codexCatalogClientVersion(CodexCanonicalClientVersion())
 	}
 
 	requestEndpoint := chatgptCodexModelsURL
@@ -1844,12 +1876,20 @@ func (s *OpenAIGatewayService) FetchCodexModelsManifest(ctx context.Context, acc
 		if authToken == "" {
 			return nil, infraerrors.New(http.StatusBadGateway, "OPENAI_CODEX_MODELS_API_KEY_MISSING", "account has no API key for the Codex models upstream")
 		}
+		useAPIKeyUpstream = true
+		// Built-in OpenAI project keys fetch Codex descriptors from the
+		// Codex backend. An explicitly configured provider owns its catalog.
+		if usesBuiltInCodexProjectCatalog(credAccount) {
+			if credAccount.isFedRAMPOpenAIProjectKey() {
+				requestEndpoint = "https://gov.chatgpt.com/backend-api/codex/models"
+			}
+			break
+		}
 		normalizedBaseURL, validateErr := s.validateUpstreamBaseURL(baseURL)
 		if validateErr != nil {
 			return nil, infraerrors.Newf(http.StatusBadGateway, "OPENAI_CODEX_MODELS_API_KEY_UPSTREAM_INVALID", "invalid Codex models upstream base URL: %v", validateErr)
 		}
 		requestEndpoint = normalizedBaseURL
-		useAPIKeyUpstream = true
 		appendModelsPath = true
 	default:
 		return nil, infraerrors.Newf(http.StatusBadGateway, "OPENAI_CODEX_MODELS_ACCOUNT_TYPE_UNSUPPORTED", "account type %q cannot fetch the Codex models manifest", credAccount.Type)
@@ -1866,8 +1906,6 @@ func (s *OpenAIGatewayService) FetchCodexModelsManifest(ctx context.Context, acc
 	headers := make(http.Header)
 	if useAPIKeyUpstream {
 		headers.Set("Authorization", "Bearer "+authToken)
-		// 清单按请求头分桶缓存并跨用户共享：不携带用户身份。
-		credAccount.ApplyHeaderOverrides(withoutHeaderOverrideRequestScope(ctx), headers)
 	} else {
 		authHeaders, authErr := s.buildOpenAIAuthenticationHeaders(ctx, credAccount, authToken)
 		if authErr != nil {
@@ -1880,7 +1918,7 @@ func (s *OpenAIGatewayService) FetchCodexModelsManifest(ctx context.Context, acc
 		}
 		setOpenAIChatGPTAccountHeaders(headers, credAccount)
 	}
-	headers.Set("Accept", "application/json")
+	headers.Set("Accept", "*/*")
 	overrideUA := ""
 	if !useAPIKeyUpstream {
 		overrideUA = credAccount.GetOpenAIUserAgent()
@@ -1888,15 +1926,15 @@ func (s *OpenAIGatewayService) FetchCodexModelsManifest(ctx context.Context, acc
 	identity := resolveCodexOutboundIdentity(overrideUA)
 	headers.Set("Originator", identity.originator)
 	headers.Set("User-Agent", identity.userAgent)
-	// Version 头优先与 client_version 查询参数同源：客户端自报版本合法且不低于上游
-	// 门槛时原样使用；否则回退规范版本，避免陈旧 version 触发上游 404（issue #3901）。
-	// client_version 查询参数本身始终按客户端原值透传（内容协商语义，契约见
-	// TestFetchCodexModelsManifestPassthrough）。
-	headerVersion := NormalizeCodexClientVersion(clientVersion)
-	if headerVersion == "" || CompareVersions(headerVersion, codexUpstreamMinVersion) < 0 {
-		headerVersion = identity.version
+	// The provider version describes the sender. The query negotiates the
+	// catalog returned to the downstream Codex client.
+	headers.Set("Version", identity.version)
+	if useAPIKeyUpstream {
+		if custom := credAccount.GetOpenAIUserAgent(); custom != "" {
+			headers.Set("User-Agent", custom)
+		}
+		credAccount.ApplyHeaderOverrides(withoutHeaderOverrideRequestScope(ctx), headers)
 	}
-	headers.Set("Version", headerVersion)
 
 	proxyURL := ""
 	if account.ProxyID != nil && account.Proxy != nil {
@@ -1913,13 +1951,11 @@ func (s *OpenAIGatewayService) FetchCodexModelsManifest(ctx context.Context, acc
 		accountConcurrency:  account.Concurrency,
 		useAPIKeyUpstream:   useAPIKeyUpstream,
 	}
-	if useAPIKeyUpstream {
-		return s.fetchCachedOpenAIModels(ctx, request, s.fetchCodexModelsManifestUpstreamForRequest(request), ifNoneMatch)
-	}
-	// OAuth 账号同样经过账号级缓存；闭包保留 agent identity 任务恢复逻辑，
-	// 错误时仍交给 handleCodexModelsManifestAccountAuthError 处理账号状态。
-	oauthFetch := func(fetchCtx context.Context, ifNoneMatch string) (*OpenAIModelsResponse, error) {
+	fetch := func(fetchCtx context.Context, ifNoneMatch string) (*OpenAIModelsResponse, error) {
 		manifest, fetchErr := s.fetchCodexModelsManifestUpstream(fetchCtx, request, ifNoneMatch)
+		if useAPIKeyUpstream {
+			return manifest, fetchErr
+		}
 		if !credAccount.IsOpenAIAgentIdentity() || !isAgentIdentityTaskInvalidCodexModelsError(fetchErr) {
 			s.handleCodexModelsManifestAccountAuthError(fetchCtx, account, credAccount, fetchErr)
 			return manifest, fetchErr
@@ -1942,7 +1978,10 @@ func (s *OpenAIGatewayService) FetchCodexModelsManifest(ctx context.Context, acc
 		setOpenAIChatGPTAccountHeaders(request.headers, credAccount)
 		return s.fetchCodexModelsManifestUpstream(fetchCtx, request, ifNoneMatch)
 	}
-	return s.fetchCachedOpenAIModels(ctx, request, oauthFetch, ifNoneMatch)
+	if clientRefresh && (!useAPIKeyUpstream || usesBuiltInCodexProjectCatalog(credAccount)) {
+		return fetch(ctx, "")
+	}
+	return s.fetchCachedOpenAIModels(ctx, request, fetch, ifNoneMatch)
 }
 
 func isAgentIdentityTaskInvalidCodexModelsError(err error) bool {
@@ -2038,12 +2077,6 @@ func (s *OpenAIGatewayService) refreshCachedOpenAIModels(cacheKey string, reques
 	})
 }
 
-func (s *OpenAIGatewayService) fetchCodexModelsManifestUpstreamForRequest(request openAIModelsRequest) func(ctx context.Context, ifNoneMatch string) (*OpenAIModelsResponse, error) {
-	return func(ctx context.Context, ifNoneMatch string) (*OpenAIModelsResponse, error) {
-		return s.fetchCodexModelsManifestUpstream(ctx, request, ifNoneMatch)
-	}
-}
-
 func (s *OpenAIGatewayService) fetchOpenAIModelsUpstream(ctx context.Context, request openAIModelsRequest, ifNoneMatch string) (*OpenAIModelsResponse, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, codexModelsManifestRequestTimeout)
 	defer cancel()
@@ -2052,6 +2085,8 @@ func (s *OpenAIGatewayService) fetchOpenAIModelsUpstream(ctx context.Context, re
 		return nil, infraerrors.Newf(http.StatusInternalServerError, "OPENAI_CODEX_MODELS_REQUEST_FAILED", "create codex models request: %v", err)
 	}
 	req.Header = request.headers.Clone()
+	codexcli.StripRelayHeaders(req.Header)
+	req = markOpenAIHTTPRelay(req, request.credentialAccount, false)
 	if ifNoneMatch = strings.TrimSpace(ifNoneMatch); ifNoneMatch != "" {
 		req.Header.Set("If-None-Match", ifNoneMatch)
 	}
@@ -2067,6 +2102,13 @@ func (s *OpenAIGatewayService) fetchOpenAIModelsUpstream(ctx context.Context, re
 		handled := false
 		if s.pluginManager != nil {
 			resp, handled, err = s.pluginManager.RoundTripOpenAIOAuth(reqCtx, req, request.proxyURL, request.credentialAccount)
+		}
+		if !handled && OpenAIHTTPRelayFromContext(req.Context()) != OpenAIHTTPRelaySub2API {
+			if s.httpUpstream == nil {
+				return nil, infraerrors.New(http.StatusInternalServerError, "OPENAI_CODEX_MODELS_UPSTREAM_NOT_CONFIGURED", "Codex models upstream HTTP client is not configured")
+			}
+			resp, err = s.httpUpstream.Do(req, request.proxyURL, request.accountID, request.accountConcurrency)
+			handled = true
 		}
 		if !handled {
 			client, clientErr := httpclient.GetClient(httpclient.Options{
@@ -2125,6 +2167,11 @@ func (s *OpenAIGatewayService) fetchOpenAIModelsUpstream(ctx context.Context, re
 	return &OpenAIModelsResponse{Body: body, ETag: etag, upstreamETag: etag}, nil
 }
 
+func usesBuiltInCodexProjectCatalog(account *Account) bool {
+	return account != nil && account.Platform == PlatformOpenAI && account.IsOpenAIApiKey() &&
+		strings.TrimSpace(account.GetCredential("base_url")) == "" && isOfficialOpenAIModelsBaseURL(account.GetOpenAIBaseURL())
+}
+
 func (s *OpenAIGatewayService) fetchCodexModelsManifestUpstream(ctx context.Context, request openAIModelsRequest, ifNoneMatch string) (*OpenAIModelsResponse, error) {
 	response, err := s.fetchOpenAIModelsUpstream(ctx, request, ifNoneMatch)
 	if err != nil || response.NotModified {
@@ -2150,7 +2197,9 @@ func (s *OpenAIGatewayService) fetchCodexModelsManifestUpstream(ctx context.Cont
 			retryable: true,
 		}
 	}
-	if request.useAPIKeyUpstream {
+	// The native catalog already describes what this credential can use.
+	// Only synthesize capabilities for ID-only lists or compatible providers.
+	if request.useAPIKeyUpstream && (convertedFromOpenAIModelList || !usesBuiltInCodexProjectCatalog(request.credentialAccount)) {
 		body, err = completeAPIKeyCodexModelsManifestMetadata(
 			body,
 			false,
@@ -2251,7 +2300,8 @@ func adjustAPIKeyCodexModelsManifest(body []byte, account *Account) ([]byte, err
 		if isOpenAIGPT6AstraModel(target) {
 			target = "gpt-6-astra"
 		}
-		if _, targeted := apiKeyCodexModelsWithoutResponsesLite[target]; !targeted {
+		_, targeted := apiKeyCodexModelsWithoutResponsesLite[target]
+		if !targeted && !(isOfficialOpenAICodexAccount(account) && codexcatalog.Lookup(target) != nil) {
 			continue
 		}
 		var useResponsesLite bool
@@ -2341,6 +2391,7 @@ func convertOpenAIModelListToCodexManifestForAccount(body []byte, account *Accou
 		}
 		modelMetadata[id] = codexModelMetadataOverride{
 			UpstreamModelMetadata: UpstreamModelMetadata{CodexToolCapabilities: capabilities},
+			useBundledCatalog:     isOfficialOpenAICodexAccount(account),
 			audioInput:            accountCodexModelSupportsAudioInput(account, capabilityModel, normalizeCodexInputModalities(modalities)),
 		}
 	}
@@ -2374,6 +2425,9 @@ func convertOpenAIModelListToCodexManifestForAccount(body []byte, account *Accou
 // The shared upstream cache remains independent from local group policy.
 func (s *OpenAIGatewayService) CompleteAPIKeyCodexModelsManifestForClient(manifest *OpenAIModelsResponse, account *Account) error {
 	if manifest == nil || account == nil || !account.IsOpenAIApiKey() || manifest.NotModified || len(manifest.Body) == 0 {
+		return nil
+	}
+	if usesBuiltInCodexProjectCatalog(account) && !manifest.convertedFromOpenAIModelList && len(manifest.upstreamSourceBody) > 0 {
 		return nil
 	}
 	body := manifest.Body
@@ -2566,10 +2620,12 @@ func completeAPIKeyCodexModelsManifestMetadata(body []byte, completeAll bool, ac
 			continue
 		}
 
-		descriptor := newConfiguredCodexModelDescriptor(slug)
+		descriptor := codexDescriptorForProvider(slug, officialOpenAI)
 		// A subscription descriptor alone cannot establish audio support for an API key.
 		descriptor.InputModalities = codexAudioInputModalities(descriptor.InputModalities, false)
-		descriptor.SupportsSearchTool = shouldForwardOpenAIResponsesViaRawChatCompletions(account)
+		if !officialOpenAI || shouldForwardOpenAIResponsesViaRawChatCompletions(account) {
+			descriptor.SupportsSearchTool = shouldForwardOpenAIResponsesViaRawChatCompletions(account)
+		}
 		if accountCodexModelSupportsImageInput(account, slug) {
 			descriptor.InputModalities = []string{"text", "image"}
 		}
@@ -2785,7 +2841,7 @@ func isOfficialOpenAIModelsBaseURL(raw string) bool {
 		return false
 	}
 	hostname := strings.TrimSuffix(parsed.Hostname(), ".")
-	return strings.EqualFold(hostname, "api.openai.com")
+	return strings.EqualFold(hostname, "api.openai.com") || strings.EqualFold(hostname, "gov.api.openai.com")
 }
 
 func buildCodexModelsManifestURL(endpoint string, appendModelsPath bool, clientVersion string) (*url.URL, error) {
@@ -2829,6 +2885,14 @@ func (d configuredCodexModelDescriptor) MarshalJSON() ([]byte, error) {
 	for key, value := range official {
 		if _, exists := fields[key]; !exists {
 			fields[key] = value
+		}
+	}
+	// Codex serializes its instruction template a second time for clients
+	// that still read the legacy base_instructions field.
+	if _, exists := fields["base_instructions"]; !exists {
+		fields["base_instructions"], err = json.Marshal(d.ModelMessages.InstructionsTemplate)
+		if err != nil {
+			return nil, err
 		}
 	}
 	var messages, officialMessages map[string]json.RawMessage

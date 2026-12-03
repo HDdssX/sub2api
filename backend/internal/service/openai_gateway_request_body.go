@@ -1441,6 +1441,65 @@ func extractOpenAIRequestMetaFromBody(body []byte) (model string, stream bool, p
 	return view.Model, view.Stream, view.PromptCacheKey
 }
 
+const codexInputMetadataField = "internal_chat_message_metadata_passthrough"
+
+// These four history fields are deserialized and serialized by the Codex
+// protocol. Token counts are read-only and tool execution records are host-owned.
+func retainCodexInputHistoryMetadata(fields map[string]any) bool {
+	count := len(fields)
+	for name, value := range fields {
+		switch value.(type) {
+		case string:
+			if name == "turn_id" {
+				continue
+			}
+		case json.Number, float64, float32, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
+			if name == "create_time" {
+				continue
+			}
+		case []any, []string, []map[string]any, json.RawMessage:
+			if validCodexContentParts(name, value) {
+				continue
+			}
+		}
+		delete(fields, name)
+	}
+	return len(fields) == 0 || len(fields) != count
+}
+
+func validCodexContentParts(name string, value any) bool {
+	kinds := name == "content_item_kinds"
+	if !kinds && name != "content_item_metadata" {
+		return false
+	}
+	switch parts := value.(type) {
+	case []string:
+		return kinds
+	case []map[string]any:
+		return !kinds
+	case []any:
+		for _, part := range parts {
+			_, isString := part.(string)
+			_, isObject := part.(map[string]any)
+			if (kinds && !isString) || (!kinds && !isObject) {
+				return false
+			}
+		}
+		return true
+	case json.RawMessage:
+		array := parseRawJSONView(parts)
+		valid := array.IsArray()
+		if valid {
+			array.ForEach(func(_, part gjson.Result) bool {
+				valid = (kinds && part.Type == gjson.String) || (!kinds && part.IsObject())
+				return valid
+			})
+		}
+		return valid
+	}
+	return false
+}
+
 func normalizeOpenAIOAuthResponsesCompatibilityFields(reqBody map[string]any) bool {
 	if reqBody == nil {
 		return false
@@ -1459,20 +1518,60 @@ func normalizeOpenAIOAuthResponsesCompatibilityFields(reqBody map[string]any) bo
 		delete(reqBody, "commands")
 		changed = true
 	}
-	// Codex can attach internal message metadata when a custom provider is
-	// named OpenAI. ChatGPT rejects this field on input items (#7066).
 	input, _ := reqBody["input"].([]any)
 	for _, value := range input {
-		item, ok := value.(map[string]any)
-		if !ok {
+		item, _ := value.(map[string]any)
+		metadata, exists := item[codexInputMetadataField]
+		if !exists {
 			continue
 		}
-		if _, exists := item["internal_chat_message_metadata_passthrough"]; exists {
-			delete(item, "internal_chat_message_metadata_passthrough")
-			changed = true
+		fields, _ := metadata.(map[string]any)
+		if !retainCodexInputHistoryMetadata(fields) {
+			continue
 		}
+		if len(fields) == 0 {
+			delete(item, codexInputMetadataField)
+		}
+		changed = true
 	}
 	return changed
+}
+
+func normalizeCodexInputItemHistoryMetadata(item gjson.Result) (string, error) {
+	metadata := item.Get(codexInputMetadataField)
+	if !item.IsObject() || !metadata.Exists() {
+		return item.Raw, nil
+	}
+	fields := make(map[string]any, 4)
+	members := 0
+	if metadata.IsObject() {
+		// Preserve numeric spellings and the positional arrays as supplied.
+		metadata.ForEach(func(key, value gjson.Result) bool {
+			members++
+			switch value.Type {
+			case gjson.String:
+				fields[key.Str] = value.Str
+			case gjson.Number:
+				fields[key.Str] = json.Number(value.Raw)
+			case gjson.JSON:
+				if value.IsArray() && (key.Str == "content_item_kinds" || key.Str == "content_item_metadata") {
+					fields[key.Str] = json.RawMessage(value.Raw)
+				} else {
+					fields[key.Str] = nil
+				}
+			default:
+				fields[key.Str] = nil
+			}
+			return true
+		})
+	}
+	if !retainCodexInputHistoryMetadata(fields) && members == len(fields) {
+		return item.Raw, nil
+	}
+	if len(fields) == 0 {
+		return sjson.Delete(item.Raw, codexInputMetadataField)
+	}
+	return sjson.Set(item.Raw, codexInputMetadataField, fields)
 }
 
 func normalizeOpenAIOAuthResponsesCompatibilityBody(body []byte) ([]byte, bool, error) {
@@ -1506,40 +1605,47 @@ func normalizeOpenAIOAuthResponsesCompatibilityBody(body []byte) ([]byte, bool, 
 		normalized = next
 		changed = true
 	}
-	// Only remove the input-item field, never same-named user content.
-	input := parseRawJSONView(normalized).Get("input")
-	if !input.IsArray() {
-		return normalized, changed, nil
+	result, inputChanged, err := rewriteCodexInputMetadata(normalized, normalizeCodexInputItemHistoryMetadata)
+	if err != nil {
+		return body, false, err
 	}
-	const field = "internal_chat_message_metadata_passthrough"
-	hasMetadata := false
-	input.ForEach(func(_, item gjson.Result) bool {
-		hasMetadata = item.IsObject() && item.Get(field).Exists()
-		return !hasMetadata
-	})
-	if !hasMetadata {
-		return normalized, changed, nil
-	}
+	return result, changed || inputChanged, nil
+}
 
-	// Clean each item locally, then rebuild the request once. Deleting by
-	// input.N on the full body copies the entire history for every message.
-	var items []string
+func rewriteCodexInputMetadata(body []byte, rewrite func(gjson.Result) (string, error)) ([]byte, bool, error) {
+	input := parseRawJSONView(body).Get("input")
+	if !input.IsArray() {
+		return body, false, nil
+	}
+	// Copy only changed items and the original bytes between them. This also
+	// preserves spacing and numeric spellings elsewhere in a long history.
+	var out []byte
 	var normalizeErr error
+	from := 0
 	input.ForEach(func(_, item gjson.Result) bool {
-		raw := item.Raw
-		if item.IsObject() && item.Get(field).Exists() {
-			raw, normalizeErr = sjson.Delete(raw, field)
-			if normalizeErr != nil {
-				return false
-			}
+		raw, err := rewrite(item)
+		if err != nil {
+			normalizeErr = err
+			return false
 		}
-		items = append(items, raw)
+		if raw == item.Raw {
+			return true
+		}
+		if out == nil {
+			out = make([]byte, 0, len(body))
+		}
+		out = append(out, body[from:item.Index]...)
+		out = append(out, raw...)
+		from = item.Index + len(item.Raw)
 		return true
 	})
 	if normalizeErr != nil {
 		return body, false, fmt.Errorf("normalize oauth input metadata: %w", normalizeErr)
 	}
-	return replaceOpenAIRawInput(normalized, input, items), true, nil
+	if out == nil {
+		return body, false, nil
+	}
+	return append(out, body[from:]...), true, nil
 }
 
 func normalizeGPT6ResponsesSampling(body []byte, model string) ([]byte, bool, error) {
@@ -1643,13 +1749,16 @@ func normalizeOpenAIResponsesWebSocketCompatibilityBody(body []byte, account *Ac
 	return normalizeOpenAIResponsesCompatibilityBodyWithOptions(body, account, openAIResponsesCompatibilityOptions{ResponsesLite: responsesLite})
 }
 
-func normalizeOpenAIResponsesWebSocketCompatibilityBodyWithConfig(cfg *config.Config, body []byte, account *Account, responsesLite bool) ([]byte, bool, error) {
-	return normalizeOpenAIResponsesCompatibilityBodyWithOptions(body, account, openAIResponsesCompatibilityOptions{Config: cfg, ResponsesLite: responsesLite})
+func normalizeOpenAIResponsesWebSocketCompatibilityBodyWithConfig(cfg *config.Config, c *gin.Context, body []byte, account *Account, responsesLite bool) ([]byte, bool, error) {
+	return normalizeOpenAIResponsesCompatibilityBodyWithOptions(body, account, openAIResponsesCompatibilityOptions{
+		Config: cfg, ResponsesLite: responsesLite, PreserveDeclarationIDs: codexPreservesWireItemIDs(c),
+	})
 }
 
 type openAIResponsesCompatibilityOptions struct {
-	Config        *config.Config
-	ResponsesLite bool
+	Config                 *config.Config
+	ResponsesLite          bool
+	PreserveDeclarationIDs bool
 	// Compact marks the /responses/compact wire shape, which is left as-is
 	// by request-shape compatibility rewrites such as web_search history.
 	Compact bool
@@ -1668,11 +1777,13 @@ func normalizeOpenAIResponsesCompatibilityBodyWithOptions(body []byte, account *
 		if err != nil {
 			return body, false, err
 		}
-		if next, idsChanged, err := normalizeCodexAdditionalToolsIDsBody(normalized); err != nil {
-			return body, false, err
-		} else if idsChanged {
-			normalized = next
-			changed = true
+		if !opts.PreserveDeclarationIDs {
+			if next, idsChanged, err := normalizeCodexAdditionalToolsIDsBody(normalized); err != nil {
+				return body, false, err
+			} else if idsChanged {
+				normalized = next
+				changed = true
+			}
 		}
 	}
 	if next, normalizedReasoningContent, err := normalizeOpenAIResponsesReasoningContentReplay(normalized); err != nil {

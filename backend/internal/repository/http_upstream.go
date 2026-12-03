@@ -27,6 +27,7 @@ import (
 	"golang.org/x/net/http2"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/codexcli"
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/proxyurl"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/proxyutil"
@@ -129,11 +130,13 @@ type openAIHTTP2Settings struct {
 // 记录客户端实例及其元数据，用于连接池管理和淘汰策略
 type upstreamClientEntry struct {
 	client       *http.Client // HTTP 客户端实例
-	proxyKey     string       // 代理标识（用于检测代理变更）
-	poolKey      string       // 连接池配置标识（用于检测配置变更）
-	protocolMode string       // 协议模式（default/long_stream_h2/openai_h1/openai_h2/openai_h1_fallback）
-	lastUsed     int64        // 最后使用时间戳（纳秒），用于 LRU 淘汰
-	inFlight     int64        // 当前进行中的请求数，>0 时不可淘汰
+	newAPIRelay  *http.Transport
+	nativeCodex  *http.Transport
+	proxyKey     string // 代理标识（用于检测代理变更）
+	poolKey      string // 连接池配置标识（用于检测配置变更）
+	protocolMode string // 协议模式（default/long_stream_h2/openai_h1/openai_h2/openai_h1_fallback）
+	lastUsed     int64  // 最后使用时间戳（纳秒），用于 LRU 淘汰
+	inFlight     int64  // 当前进行中的请求数，>0 时不可淘汰
 }
 
 type openAIHTTP2FallbackState struct {
@@ -161,9 +164,11 @@ type openAIHTTP2FallbackState struct {
 // 7. 代理变更时清空旧连接池，避免复用错误代理
 // 8. 账号并发数与连接池上限对应（账号隔离策略下）
 type httpUpstreamService struct {
-	cfg     *config.Config                  // 全局配置
-	mu      sync.RWMutex                    // 保护 clients map 的读写锁
-	clients map[string]*upstreamClientEntry // 客户端缓存池，key 由隔离策略决定
+	codexRelay  *http.Transport
+	codexBinary string
+	cfg         *config.Config                  // 全局配置
+	mu          sync.RWMutex                    // 保护 clients map 的读写锁
+	clients     map[string]*upstreamClientEntry // 客户端缓存池，key 由隔离策略决定
 	// OpenAI 走 HTTP/HTTPS 代理时的 H2->H1 回退状态（key=标准化 proxyKey）
 	openAIHTTP2Fallbacks sync.Map
 }
@@ -178,8 +183,10 @@ type httpUpstreamService struct {
 //   - service.HTTPUpstream 接口实现
 func NewHTTPUpstream(cfg *config.Config) service.HTTPUpstream {
 	return &httpUpstreamService{
-		cfg:     cfg,
-		clients: make(map[string]*upstreamClientEntry),
+		codexRelay:  newCodexRelayTransport(cfg),
+		codexBinary: codexcli.NativeTransportBinary(),
+		cfg:         cfg,
+		clients:     make(map[string]*upstreamClientEntry),
 	}
 }
 
@@ -217,8 +224,9 @@ func (s *httpUpstreamService) Do(req *http.Request, proxyURL string, accountID i
 
 	// 执行请求
 	client := s.httpClientForUpstreamRequest(entry.client, req)
+	client, native := s.openAIRelayClient(client, entry, req, proxyURL)
 	client = httpClientWithGrokAccessDeniedFallback(client)
-	resp, err := doUpstreamRequest(client, req, s.upstreamDrainTimeout())
+	resp, err := doUpstreamRequest(client, req, s.upstreamDrainTimeout(), native)
 	if err != nil {
 		s.recordOpenAIHTTP2Failure(profile, entry.protocolMode, entry.proxyKey, err)
 		// 请求失败，立即减少计数
@@ -279,7 +287,7 @@ func (s *httpUpstreamService) DoWithTLS(req *http.Request, proxyURL string, acco
 
 	client := s.httpClientForUpstreamRequest(entry.client, req)
 	client = httpClientWithGrokAccessDeniedFallback(client)
-	resp, err := doUpstreamRequest(client, req, s.upstreamDrainTimeout())
+	resp, err := doUpstreamRequest(client, req, s.upstreamDrainTimeout(), false)
 	if err != nil {
 		atomic.AddInt64(&entry.inFlight, -1)
 		atomic.StoreInt64(&entry.lastUsed, time.Now().UnixNano())
@@ -304,10 +312,17 @@ func (s *httpUpstreamService) upstreamDrainTimeout() time.Duration {
 
 // doUpstreamRequest owns cancellation for one attempt, without cancelling the
 // caller's context (which may be detached for billing or reused for retries).
-func doUpstreamRequest(client *http.Client, req *http.Request, drainTimeouts ...time.Duration) (*http.Response, error) {
-	var drainTimeout time.Duration
-	if len(drainTimeouts) > 0 {
-		drainTimeout = drainTimeouts[0]
+func doUpstreamRequest(client *http.Client, req *http.Request, drainTimeout time.Duration, native bool) (*http.Response, error) {
+	if !native {
+		var err error
+		req, err = service.PrepareOpenAIWireRequest(req)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if service.OpenAIHTTPRelayFromContext(req.Context()) != service.OpenAIHTTPRelaySub2API &&
+		codexcli.NativeEndpoint(req.URL, req.Method) && req.Header.Get("Accept-Encoding") == "" && req.Header.Get("Range") == "" {
+		req.Header.Set("Accept-Encoding", "zstd,gzip")
 	}
 	ctx, cancel := pkghttputil.NewUpstreamAttemptContext(req.Context(), drainTimeout)
 	resp, err := servertiming.Do(client, req.WithContext(ctx))
@@ -795,6 +810,12 @@ func (s *httpUpstreamService) getClientEntry(proxyURL string, accountID int64, a
 		poolKey:      poolKey,
 		protocolMode: protocolMode,
 	}
+	if profile == service.HTTPUpstreamProfileOpenAI {
+		entry.newAPIRelay = newAPIRelayTransport(settings, parsedProxy, protocolMode)
+		if entry.newAPIRelay != nil {
+			entry.nativeCodex = codexcli.NewNativeTransport(s.codexBinary, proxyURL, entry.newAPIRelay)
+		}
+	}
 	atomic.StoreInt64(&entry.lastUsed, nowUnix)
 	if markInFlight {
 		atomic.StoreInt64(&entry.inFlight, 1)
@@ -835,6 +856,12 @@ func (s *httpUpstreamService) removeClientLocked(key string, entry *upstreamClie
 		// 关闭空闲连接，释放系统资源
 		// 注意：这不会中断活跃连接
 		entry.client.CloseIdleConnections()
+		if entry.newAPIRelay != nil {
+			entry.newAPIRelay.CloseIdleConnections()
+		}
+		if entry.nativeCodex != nil {
+			entry.nativeCodex.CloseIdleConnections()
+		}
 	}
 }
 

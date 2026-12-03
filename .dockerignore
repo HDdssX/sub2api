@@ -83,3 +83,5 @@ deploy/redis_data/
 .claude/
 issues/
 CLAUDE.md
+
+backend/codex-transport/target/

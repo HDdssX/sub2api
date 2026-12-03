@@ -94,6 +94,9 @@ def generate_config(args):
         target = {'goos': args.goos, 'goarch': args.goarch}
         if target not in targets():
             raise ValueError('unsupported build target')
+        binary = 'sub2api-codex-transport' + ('.exe' if args.goos == 'windows' else '')
+        for archive in data['archives']:
+            archive.setdefault('files', []).append(binary)
         for build in data['builds']:
             build['goos'], build['goarch'], build['ignore'] = [args.goos], [args.goarch], []
             build['ldflags'] = [re.sub(r'{{\s*\.Date\s*}}', '{{ .Env.RELEASE_DATE }}', flag)
@@ -161,6 +164,8 @@ def contexts(args):
         (dest / 'deploy').mkdir(exist_ok=True)
         shutil.copy2('deploy/docker-entrypoint.sh', dest / 'deploy/docker-entrypoint.sh')
         shutil.copytree('backend/resources', dest / 'backend/resources', dirs_exist_ok=True)
+        shutil.copytree('backend/codex-transport', dest / 'backend/codex-transport',
+                        dirs_exist_ok=True, ignore=shutil.ignore_patterns('target'))
 
 
 def main():

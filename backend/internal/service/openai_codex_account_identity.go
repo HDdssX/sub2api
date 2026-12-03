@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -132,17 +133,64 @@ var codexAccountIdentityFields = []struct {
 	{name: "x-client-request-id", kind: "request"},
 }
 
+// Native Codex refers to the thread in x-client-request-id. The main thread
+// may also be the session. Preserve those relationships within each account.
+func codexIdentityKind(kind, raw, session, thread string) string {
+	if kind == "request" && raw == thread {
+		kind = "thread"
+	}
+	if kind == "thread" && raw == session {
+		return "session"
+	}
+	return kind
+}
+
+// A native window is addressed by its thread and ordinal. Scope the thread
+// without losing which window the caller selected.
+func scopedCodexMetadataID(account *Account, keyID int64, kind, raw, session, thread string) string {
+	if kind == "window" {
+		prefix, ordinal, found := strings.Cut(raw, ":")
+		if found && prefix != "" && (prefix == thread || prefix == session) {
+			if _, err := strconv.ParseUint(ordinal, 10, 32); err == nil {
+				return scopeCodexAccountIdentityValue(account, keyID, codexIdentityKind("thread", prefix, session, thread), prefix) + ":" + ordinal
+			}
+		}
+	}
+	return scopeCodexAccountIdentityValue(account, keyID, codexIdentityKind(kind, raw, session, thread), raw)
+}
+
+// Current clients send hyphenated identifiers. The legacy aliases are useful
+// for clients of the older protocol and must only be projected for that form.
+func preserveCodexSessionHeaderNames(in, out http.Header) {
+	if in.Get("session-id") == "" {
+		return
+	}
+	for _, name := range []string{"session_id", "conversation_id"} {
+		if in.Get(name) == "" {
+			out.Del(name)
+		}
+	}
+}
+
 func applyCodexAccountIdentityFields(values map[string]any, account *Account, apiKeyID int64) bool {
 	if values == nil || codexAccountIdentityNamespace(account) == "" {
 		return false
 	}
 	changed := false
+	session, _ := values["session-id"].(string)
+	if session == "" {
+		session, _ = values["session_id"].(string)
+	}
+	thread, _ := values["thread-id"].(string)
+	if thread == "" {
+		thread, _ = values["thread_id"].(string)
+	}
 	for _, field := range codexAccountIdentityFields {
 		raw, ok := values[field.name].(string)
 		if !ok || strings.TrimSpace(raw) == "" {
 			continue
 		}
-		next := scopeCodexAccountIdentityValue(account, apiKeyID, field.kind, raw)
+		next := scopedCodexMetadataID(account, apiKeyID, field.kind, raw, session, thread)
 		if next != raw {
 			values[field.name] = next
 			changed = true
@@ -151,24 +199,49 @@ func applyCodexAccountIdentityFields(values map[string]any, account *Account, ap
 	return changed
 }
 
-func applyCodexAccountIdentityEmbeddedMetadata(values map[string]any, account *Account, apiKeyID int64) bool {
-	raw, ok := values[openAIWSTurnMetadataHeader].(string)
-	if !ok || strings.TrimSpace(raw) == "" {
-		return false
+// Account scoping changes existing string values only. Retain the original
+// representation of all other members, including opaque numbers and objects.
+func marshalScopedCodexMetadata(raw string, scoped map[string]any, header bool) ([]byte, error) {
+	object := gjson.Parse(raw)
+	if hasDuplicateJSONObjectKeys(object) || header && strings.IndexFunc(raw, func(r rune) bool { return r < ' ' || r > '~' }) >= 0 {
+		// Preserve the decoder's last-key-wins behavior and printable headers.
+		if header {
+			return marshalCodexTurnMetadata(scoped)
+		}
+		return json.Marshal(scoped)
 	}
-	metadata := map[string]any{}
-	if err := json.Unmarshal([]byte(raw), &metadata); err != nil || metadata == nil {
-		return false
+	result := make([]byte, 0, len(raw))
+	start := 0
+	object.ForEach(func(key, value gjson.Result) bool {
+		if next, ok := scoped[key.Str].(string); ok && value.Type == gjson.String && next != value.Str {
+			result = append(result, raw[start:value.Index]...)
+			result = appendSJSONString(result, next)
+			start = value.Index + len(value.Raw)
+		}
+		return true
+	})
+	return append(result, raw[start:]...), nil
+}
+
+func scopeCodexAccountTurnMetadata(raw string, account *Account, apiKeyID int64) (string, bool) {
+	var metadata map[string]any
+	if raw == "" || decodeOpenAIJSONUseNumber([]byte(raw), &metadata) != nil || !applyCodexAccountIdentityFields(metadata, account, apiKeyID) {
+		return raw, false
 	}
-	if !applyCodexAccountIdentityFields(metadata, account, apiKeyID) {
-		return false
-	}
-	rebuilt, err := marshalCodexTurnMetadata(metadata)
+	rebuilt, err := marshalScopedCodexMetadata(raw, metadata, true)
 	if err != nil {
-		return false
+		return raw, false
 	}
-	values[openAIWSTurnMetadataHeader] = string(rebuilt)
-	return true
+	return string(rebuilt), true
+}
+
+func applyCodexAccountIdentityEmbeddedMetadata(values map[string]any, account *Account, apiKeyID int64) bool {
+	raw, _ := values[openAIWSTurnMetadataHeader].(string)
+	updated, changed := scopeCodexAccountTurnMetadata(raw, account, apiKeyID)
+	if changed {
+		values[openAIWSTurnMetadataHeader] = updated
+	}
+	return changed
 }
 
 // codexPromptCacheKeyKind scopes a prompt_cache_key that names the client's
@@ -229,7 +302,7 @@ func applyCodexAccountIdentityClientMetadataRaw(body []byte, account *Account, a
 	originalBodySessionID := ""
 	if cm := gjson.GetBytes(body, "client_metadata"); cm.IsObject() {
 		clientMetadata := map[string]any{}
-		if err := json.Unmarshal([]byte(cm.Raw), &clientMetadata); err != nil {
+		if err := decodeOpenAIJSONUseNumber([]byte(cm.Raw), &clientMetadata); err != nil {
 			return body, false, fmt.Errorf("decode client_metadata for account identity: %w", err)
 		}
 		originalBodySessionID, _ = clientMetadata["session_id"].(string)
@@ -238,7 +311,7 @@ func applyCodexAccountIdentityClientMetadataRaw(body []byte, account *Account, a
 			metadataChanged = true
 		}
 		if metadataChanged {
-			raw, err := json.Marshal(clientMetadata)
+			raw, err := marshalScopedCodexMetadata(cm.Raw, clientMetadata, false)
 			if err != nil {
 				return body, false, fmt.Errorf("encode account-scoped client_metadata: %w", err)
 			}
@@ -270,6 +343,7 @@ func applyCodexAccountIdentityHeaders(headers http.Header, account *Account, api
 	if headers == nil || codexAccountIdentityNamespace(account) == "" {
 		return
 	}
+	session, thread := headers.Get("session-id"), headers.Get("thread-id")
 	for _, field := range codexAccountIdentityFields {
 		// Underscore session/conversation headers are rebuilt separately from the
 		// prompt cache key by each request builder.
@@ -278,15 +352,10 @@ func applyCodexAccountIdentityHeaders(headers http.Header, account *Account, api
 		}
 		raw := strings.TrimSpace(headers.Get(field.name))
 		if raw != "" {
-			headers.Set(field.name, scopeCodexAccountIdentityValue(account, apiKeyID, field.kind, raw))
+			headers.Set(field.name, scopedCodexMetadataID(account, apiKeyID, field.kind, raw, session, thread))
 		}
 	}
-	if raw := strings.TrimSpace(headers.Get(openAIWSTurnMetadataHeader)); raw != "" {
-		metadata := map[string]any{}
-		if err := json.Unmarshal([]byte(raw), &metadata); err == nil && metadata != nil && applyCodexAccountIdentityFields(metadata, account, apiKeyID) {
-			if rebuilt, err := marshalCodexTurnMetadata(metadata); err == nil {
-				headers.Set(openAIWSTurnMetadataHeader, string(rebuilt))
-			}
-		}
+	if raw, changed := scopeCodexAccountTurnMetadata(headers.Get(openAIWSTurnMetadataHeader), account, apiKeyID); changed {
+		headers.Set(openAIWSTurnMetadataHeader, raw)
 	}
 }

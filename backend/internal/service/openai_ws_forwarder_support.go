@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -809,6 +810,41 @@ func openAIWSErrorHTTPStatus(message []byte) int {
 	}
 	codeRaw, errTypeRaw, _ := parseOpenAIWSErrorEventFields(message)
 	return openAIWSErrorHTTPStatusFromRaw(codeRaw, errTypeRaw)
+}
+
+func openAIWSUpgradeRetryKey(c *gin.Context) string {
+	apiKeyID := getAPIKeyIDFromContext(c)
+	if apiKeyID <= 0 || c.Request == nil {
+		return ""
+	}
+	session := sanitizeSessionID(c.GetHeader("Session-Id"))
+	if session == "" {
+		return ""
+	}
+	return strconv.FormatInt(apiKeyID, 10) + ":" + session
+}
+
+// RememberWSUpgradeRefusal records a real upstream 426 after the client connection
+// was upgraded. Only a subsequent handshake can deliver an HTTP status to that client.
+func (s *OpenAIGatewayService) RememberWSUpgradeRefusal(c *gin.Context, account *Account, err error) {
+	var dialErr *openAIWSDialError
+	if s == nil || account == nil || account.Platform != PlatformOpenAI ||
+		!errors.As(err, &dialErr) || dialErr.StatusCode != http.StatusUpgradeRequired {
+		return
+	}
+	if key := openAIWSUpgradeRetryKey(c); key != "" {
+		// The first reconnect normally arrives immediately after the close frame.
+		if err := s.getOpenAIWSStateStore().BindUpgradeRefusal(c.Request.Context(), getOpenAIGroupIDFromContext(c), key, account.ID, time.Minute); err != nil {
+			logOpenAIWSModeInfo("upgrade_refusal_cache_write_failed account_id=%d err=%v", account.ID, err)
+		}
+	}
+}
+
+// HasWSUpgradeRefusal lets the same authenticated session receive the upstream
+// 426 before the gateway accepts the reconnect. Codex can then use HTTP/SSE.
+func (s *OpenAIGatewayService) HasWSUpgradeRefusal(c *gin.Context) bool {
+	key := openAIWSUpgradeRetryKey(c)
+	return s != nil && key != "" && s.getOpenAIWSStateStore().HasUpgradeRefusal(c.Request.Context(), getOpenAIGroupIDFromContext(c), key)
 }
 
 func (s *OpenAIGatewayService) openAIWSFallbackCooldown() time.Duration {

@@ -411,7 +411,12 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	}
 	instructions := gjson.GetBytes(body, "instructions")
 	instructionsEmpty := !instructions.Exists() || instructions.Type != gjson.String || strings.TrimSpace(instructions.String()) == ""
-	if instructionsEmpty && account.UsesOpenAICodexProtocol() && !compatMessagesBridge && !nativeCNResponses {
+	// Native Codex can carry all instructions in developer messages. Adding the
+	// gateway's synthetic prompt would change that turn's model input.
+	keepEmbeddedInstructions := isCodexCLI && !instructions.Exists() &&
+		gjson.GetBytes(body, "client_metadata.thread_id").Type == gjson.String &&
+		gjson.GetBytes(body, `input.#(role=="developer").role`).Str == "developer"
+	if instructionsEmpty && !keepEmbeddedInstructions && account.UsesOpenAICodexProtocol() && !compatMessagesBridge && !nativeCNResponses {
 		markPatchSet("instructions", defaultCodexSynthInstructions(upstreamModel))
 	}
 	if billingModel != requestedModel {
@@ -544,8 +549,12 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			ensureCodexOAuthInstructionsField(decoded)
 			markDecodedModified()
 		} else {
+			preserveItemIDs := codexPreservesWireItemIDs(c)
 			codexResult = applyCodexOAuthTransformWithOptions(decoded, codexOAuthTransformOptions{
 				IsCodexCLI:                          isCodexCLI,
+				SkipDefaultInstructions:             keepEmbeddedInstructions,
+				PreserveToolCallIDs:                 preserveItemIDs,
+				PreserveDeclarationIDs:              preserveItemIDs,
 				IsCompact:                           isCompactRequest,
 				OmitPromotedSystemMessagesFromInput: omitPromotedSystemMessages,
 				ResponsesLite:                       responsesLite,
@@ -569,8 +578,25 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		// Account namespace is orthogonal to fingerprint convergence: preserve
 		// each client's identity cardinality, but never reuse it across OAuth
 		// credentials after scheduler failover.
-		if !isCompactRequest && applyCodexAccountIdentityClientMetadataMap(decoded, codexAccountIdentitySource(c, account), getAPIKeyIDFromContext(c), codexClientSessionID(c)) {
-			markDecodedModified()
+		scopeAccount := codexAccountIdentitySource(c, account)
+		apiKeyID, clientSessionID := getAPIKeyIDFromContext(c), codexClientSessionID(c)
+		if !isCompactRequest && applyCodexAccountIdentityClientMetadataMap(decoded, scopeAccount, apiKeyID, clientSessionID) {
+			if bodyModified || hasDuplicateJSONObjectKeys(parseRawJSONView(body)) {
+				markDecodedModified()
+			} else {
+				// Scope the same identifiers in the original JSON without re-encoding
+				// the entire history and its tool schemas for a metadata-only edit.
+				scopedBody, scoped, scopeErr := applyCodexAccountIdentityClientMetadataRaw(body, scopeAccount, apiKeyID, clientSessionID)
+				if scopeErr != nil {
+					return nil, scopeErr
+				}
+				if scoped {
+					body = scopedBody
+					requestView = newOpenAIRequestView(body)
+				} else {
+					markDecodedModified()
+				}
+			}
 		}
 		stageCodexFingerprintIDs(c, nil)
 		// 指纹收敛：一次性解析收敛 ID，请求体和出站头共享同一份 IDs（保证 turn_id 等随机字段一致）。
@@ -1096,6 +1122,8 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		// retry below can prove this attempt wrote nothing (keepalive comments are
 		// excluded, matching the first-output failover accounting).
 		attemptOutputSizeBefore := OpenAICompactKeepaliveAdjustedWrittenSize(c)
+		// The reset guard below must inspect the same request the sender saw.
+		upstreamReq = markOpenAIHTTPRelay(upstreamReq, account, reqStream)
 		resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
 		SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
 		if headerGuard != nil && headerGuard.stopHeaderWait() {
@@ -1120,7 +1148,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			// request before the first client byte. The same account is still healthy
 			// (the shared connection died), so replay once on a fresh connection
 			// instead of turning the incident into an account failure / 502.
-			if !connectionResetRetryUsed && !openAIUpstreamRequestMayHaveReachedUpstreamViaPlugin(err) && openAIUpstreamResetRetryAllowed(
+			if !connectionResetRetryUsed && !openAIUpstreamDeliveryUncertain(err) && openAIUpstreamResetRetryAllowed(
 				c, upstreamReq, ctx, attemptOutputSizeBefore, isOpenAIUpstreamConnectionResetError(err),
 			) {
 				connectionResetRetryUsed = true
@@ -1137,7 +1165,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		}
 
 		// Handle error response
-		if resp.StatusCode >= 400 {
+		if resp.StatusCode >= http.StatusMultipleChoices {
 			respBody := s.readUpstreamErrorBody(resp)
 			_ = resp.Body.Close()
 			resp.Body = io.NopCloser(bytes.NewReader(respBody))
@@ -1467,7 +1495,7 @@ func (s *OpenAIGatewayService) buildUpstreamRequest(ctx context.Context, c *gin.
 	// previous_response_id，避免携带状态字段被上游拒绝。
 	body = normalizeDeepSeekResponsesRequestBody(account, body)
 
-	req, err := http.NewRequestWithContext(ctx, "POST", targetURL, bytes.NewReader(body))
+	req, err := newOpenAIResponsesHTTPRequest(ctx, account, targetURL, body)
 	if err != nil {
 		return nil, err
 	}
@@ -1561,6 +1589,9 @@ func (s *OpenAIGatewayService) buildUpstreamRequest(ctx context.Context, c *gin.
 	applyCodexAccountIdentityHeaders(req.Header, codexAccountIdentitySource(c, account), getAPIKeyIDFromContext(c))
 
 	// 指纹收敛：使用 Forward() 中预计算的收敛 ID 改写出站头，与请求体使用同一份 IDs。
+	if account.UsesOpenAICodexProtocol() && c != nil && c.Request != nil {
+		preserveCodexSessionHeaderNames(c.Request.Header, req.Header)
+	}
 	applyStagedCodexFingerprintHeaders(c, account, req.Header)
 
 	// 终态收口：强制统一 OAuth 出站身份（User-Agent / originator / version 同源自洽）。

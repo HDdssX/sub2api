@@ -2,11 +2,24 @@
 # Sub2API Dockerfile for GoReleaser
 # =============================================================================
 # This Dockerfile is used by GoReleaser to build Docker images.
-# It only packages the pre-built binary, no compilation needed.
+# The gateway binary is pre-built. Its native Codex transport uses the target architecture.
 # =============================================================================
 
 ARG ALPINE_IMAGE=alpine:3.21
 ARG POSTGRES_IMAGE=postgres:18-alpine
+
+ARG RUST_IMAGE=rust:1.100-alpine
+
+FROM ${RUST_IMAGE} AS codex-transport-builder
+RUN apk add --no-cache build-base cmake perl git pkgconf openssl-dev openssl-libs-static
+WORKDIR /src
+COPY backend/codex-transport/ ./
+ENV OPENSSL_STATIC=1
+ARG TARGETARCH
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    --mount=type=cache,id=codex-transport-target-${TARGETARCH},target=/src/target \
+    cargo build --locked --release && cp target/release/sub2api-codex-transport /usr/local/bin/
 
 FROM ${POSTGRES_IMAGE} AS pg-client
 
@@ -43,6 +56,7 @@ RUN addgroup -g 1000 sub2api && \
 WORKDIR /app
 
 # Copy the pre-built binary and runtime fallback resources from GoReleaser
+COPY --from=codex-transport-builder /usr/local/bin/sub2api-codex-transport /usr/local/bin/sub2api-codex-transport
 COPY sub2api /app/sub2api
 COPY --chown=sub2api:sub2api backend/resources /app/resources
 

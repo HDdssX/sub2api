@@ -21,7 +21,8 @@ var (
 	openAIResponsesRejectedStatusParamPattern     = regexp.MustCompile(`(?i)^input\[(\d+)\]\.status$`)
 	openAIResponsesRejectedContentParamPattern    = regexp.MustCompile(`(?i)^input\[(\d+)\]\.content$`)
 	openAIResponsesRejectedCacheParamPattern      = regexp.MustCompile(`(?i)^input\[(\d+)\]\.prompt_cache_breakpoint$`)
-	openAIResponsesRejectedMessageParamPattern    = regexp.MustCompile(`(?i)(?:unknown|unsupported)[ _-]+parameter\s*(?::|=|is)?\s*["']?(max_output_tokens|truncation|input\[\d+\]\.(?:namespace|status))(?:["']|\b)`)
+	openAIResponsesRejectedMetadataParamPattern   = regexp.MustCompile(`^input\[(\d+)\]\.` + codexInputMetadataField + `(?:\.(content_item_kinds|content_item_metadata))?$`)
+	openAIResponsesRejectedMessageParamPattern    = regexp.MustCompile(`(?i)(?:unknown|unsupported)[ _-]+parameter\s*(?::|=|is)?\s*["']?(max_output_tokens|truncation|input\[\d+\](?:\.[a-z_][a-z_0-9]*|\[\d+\])+)(?:["',;)\s]|\.(?:\s|$)|$)`)
 	openAIResponsesInvalidTypeMessageParamPattern = regexp.MustCompile(`(?i)invalid[ _-]+type\s+for\s+["']?(input\[\d+\]\.content)(?:["']|\b)[^\n]*\b(?:got|received)\s+null\b`)
 	openAIResponsesMaxZeroContentMessagePattern   = regexp.MustCompile(`(?i)invalid\s+["']?(input\[\d+\]\.content)["']?\s*:\s*array too long\.[^\n]*maximum length 0\b`)
 	openAIResponsesCacheModelRejectionPattern     = regexp.MustCompile(`(?i)["']?(prompt_cache_breakpoint|input\[\d+\]\.prompt_cache_breakpoint)["']?\s+is\s+not\s+supported\s+on\s+this\s+model\b`)
@@ -157,6 +158,9 @@ func normalizeOpenAIResponsesRejectedFieldRetryBody(statusCode int, body, respon
 		if param == "" {
 			param = messageParam
 		}
+		if match := openAIResponsesRejectedMetadataParamPattern.FindStringSubmatch(param); match != nil {
+			return removeRejectedCodexInputMetadata(body, match[1], match[2])
+		}
 		if index, ok := openAIResponsesRejectedNamespaceIndex(param); ok {
 			return removeOpenAIResponsesRejectedNamespaceAtIndex(body, index)
 		}
@@ -194,6 +198,35 @@ func normalizeOpenAIResponsesRejectedFieldRetryBody(statusCode int, body, respon
 		return removeOpenAIResponsesRejectedReasoningContentAtIndex(body, index)
 	}
 	return nil, "", false, nil
+}
+
+// Older Responses schemas may reject an attribution field (#7066). Remove
+// that field from direct input items on the retry, preserving the other
+// metadata and any identically named fields inside tool output or user content.
+func removeRejectedCodexInputMetadata(body []byte, index, field string) ([]byte, string, bool, error) {
+	i, err := strconv.Atoi(index)
+	if err != nil {
+		return nil, "", false, nil
+	}
+	path := codexInputMetadataField
+	if field != "" {
+		path += "." + field
+	}
+	input := parseRawJSONView(body).Get("input")
+	if !input.IsArray() || !input.Get(strconv.Itoa(i)+"."+path).Exists() {
+		return nil, "", false, nil
+	}
+	retry, changed, err := rewriteCodexInputMetadata(body, func(item gjson.Result) (string, error) {
+		if !item.IsObject() || !item.Get(path).Exists() {
+			return item.Raw, nil
+		}
+		remove := path
+		if field != "" && len(item.Get(codexInputMetadataField).Map()) == 1 {
+			remove = codexInputMetadataField
+		}
+		return sjson.Delete(item.Raw, remove)
+	})
+	return retry, path + " parameter rejection", changed, err
 }
 
 func isExplicitOpenAIResponsesFieldRejection(code, message string) bool {

@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/codexcli"
 	openaiwsv2 "github.com/Wei-Shaw/sub2api/internal/service/openai_ws_v2"
 	coderws "github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
@@ -75,10 +76,12 @@ type openAIWSTransportMetricsDialer interface {
 func newDefaultOpenAIWSClientDialer() openAIWSClientDialer {
 	return &coderOpenAIWSClientDialer{
 		proxyClients: make(map[string]*openAIWSProxyClientEntry),
+		nativeBinary: codexcli.NativeTransportBinary(),
 	}
 }
 
 type coderOpenAIWSClientDialer struct {
+	nativeBinary string
 	proxyMu      sync.Mutex
 	proxyClients map[string]*openAIWSProxyClientEntry
 	proxyHits    atomic.Int64
@@ -132,7 +135,16 @@ func (d *coderOpenAIWSClientDialer) Dial(
 			return true
 		},
 	}
-	if proxy := strings.TrimSpace(proxyURL); proxy != "" {
+	codexcli.StripRelayHeaders(opts.HTTPHeader)
+	u, _ := url.Parse(targetURL)
+	proxy := strings.TrimSpace(proxyURL)
+	if codexcli.NativeEndpoint(u, http.MethodGet) {
+		if d == nil || d.nativeBinary == "" || !codexcli.NativeProxySupported(proxy) {
+			return nil, 0, nil, codexcli.NativeTransportError(proxy)
+		}
+		// A successful upgrade owns the process for this connection's lifetime.
+		opts.HTTPClient = &http.Client{Transport: codexcli.NewNativeTransport(d.nativeBinary, proxy, &http.Transport{DisableKeepAlives: true})}
+	} else if proxy != "" {
 		proxyClient, err := d.proxyHTTPClient(proxy)
 		if err != nil {
 			return nil, 0, nil, err

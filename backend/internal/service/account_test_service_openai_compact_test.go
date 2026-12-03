@@ -169,6 +169,7 @@ func TestAccountTestService_TestAccountConnection_OpenAICompactAPIKeyUsesNativeR
 	require.NoError(t, err)
 
 	require.Equal(t, "https://example.com/v1/responses", upstream.lastReq.URL.String())
+	require.Equal(t, OpenAIHTTPRelayNewAPI, OpenAIHTTPRelayFromContext(upstream.lastReq.Context()))
 	requireOpenAICodexProbeHeaders(t, upstream.lastReq.Header)
 	require.Contains(t, upstream.lastReq.Header.Get("x-codex-beta-features"), "remote_compaction_v2")
 	require.Equal(t, "gpt-5.4", gjson.GetBytes(upstream.lastBody, "model").String(),
@@ -215,6 +216,7 @@ func TestAccountTestService_TestAccountConnection_OpenAICompactAPIKeyDefaultBase
 	err := svc.TestAccountConnection(c, account.ID, "gpt-5.4", "", AccountTestModeCompact)
 	require.NoError(t, err)
 	require.Equal(t, "https://api.openai.com/v1/responses", upstream.lastReq.URL.String())
+	require.Equal(t, OpenAIHTTPRelayCodex, OpenAIHTTPRelayFromContext(upstream.lastReq.Context()))
 	<-updateCalls
 }
 

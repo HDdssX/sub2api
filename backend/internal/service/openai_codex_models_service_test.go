@@ -20,6 +20,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai/codexcatalog"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/net/http2"
@@ -2138,8 +2139,8 @@ func TestFetchCodexModelsManifestAPIKeyCustomUpstream(t *testing.T) {
 	if gotRequest.Header.Get("Originator") != openai.CodexDefaultOriginator {
 		t.Errorf("originator header: got %q", gotRequest.Header.Get("Originator"))
 	}
-	if gotRequest.Header.Get("Version") != "0.144.0" {
-		t.Errorf("version header must match the client_version query param: got %q", gotRequest.Header.Get("Version"))
+	if gotRequest.Header.Get("Version") != CodexCanonicalClientVersion() {
+		t.Errorf("provider version header: got %q, want %q", gotRequest.Header.Get("Version"), CodexCanonicalClientVersion())
 	}
 	if gotRequest.Header.Get("User-Agent") != CodexCanonicalUserAgent() {
 		t.Errorf("user-agent header: got %q", gotRequest.Header.Get("User-Agent"))
@@ -3554,12 +3555,21 @@ func TestFetchCodexModelsManifestAPIKeyUsesOfficialOpenAIModelsEndpoint(t *testi
 			require.NoError(t, err)
 			parsedURL, parseErr := url.Parse(gotURL)
 			require.NoError(t, parseErr)
-			require.Equal(t, "api.openai.com", strings.ToLower(parsedURL.Hostname()))
-			require.Equal(t, "/v1/models", parsedURL.Path)
+			if tt.baseURL == "" {
+				require.Equal(t, "chatgpt.com", parsedURL.Hostname())
+				require.Equal(t, "/backend-api/codex/models", parsedURL.Path)
+			} else {
+				require.Equal(t, "api.openai.com", strings.ToLower(parsedURL.Hostname()))
+				require.Equal(t, "/v1/models", parsedURL.Path)
+			}
 			require.Equal(t, "0.144.0", parsedURL.Query().Get("client_version"))
 			models := decodeCodexManifestModels(t, manifest.Body)
 			require.Len(t, models, 1)
-			requireCompleteConfiguredCodexModel(t, models[0], "gpt-5.6-sol")
+			var bundled map[string]any
+			require.NoError(t, json.Unmarshal(codexcatalog.Lookup("gpt-5.6-sol"), &bundled))
+			for _, field := range []string{"slug", "display_name", "context_window", "shell_type"} {
+				require.Equal(t, bundled[field], models[0][field], field)
+			}
 			require.Equal(t, []any{"text", "image"}, models[0]["input_modalities"])
 		})
 	}

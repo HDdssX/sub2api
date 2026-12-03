@@ -3,11 +3,42 @@ package service
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
+
+func TestCodexAccountScopingPreservesOpaqueMetadata(t *testing.T) {
+	account := newTestOAuthAccount(1, nil)
+	account.Credentials = map[string]any{"chatgpt_account_id": "local-account"}
+	const original = "source-session"
+	scoped := scopeCodexAccountIdentityValue(account, 77, "session", original)
+	require.NotEqual(t, original, scoped)
+	const counter = "900719925474099312345"
+	const turn = ` { "z" : [1.0,2e+3], "sessi\u006fn_id" : "source-session", "counter" : ` + counter + `, "label":"\u4e2d" } `
+	wantTurn := strings.Replace(turn, original, scoped, 1)
+	h := make(http.Header)
+	h.Set(openAIWSTurnMetadataHeader, turn)
+	applyCodexAccountIdentityHeaders(h, account, 77)
+	require.Equal(t, wantTurn, h.Get(openAIWSTurnMetadataHeader))
+
+	const body = `{"client_metadata":{"opaque":{"n":` + counter + `},"session_id" : "source-session","suffix":2.500e-5},"end":true}`
+	out, changed, err := applyCodexAccountIdentityClientMetadataRaw([]byte(body), account, 77, "")
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Equal(t, strings.Replace(body, original, scoped, 1), string(out))
+
+	// Duplicate keys retain the existing last-key-wins behavior; even on
+	// that path an unrelated integer must retain its exact value.
+	raw := `{"session_id":"discarded","session_id":"source-session","counter":` + counter + `}`
+	updated, changed := scopeCodexAccountTurnMetadata(raw, account, 77)
+	require.True(t, changed)
+	require.NotContains(t, updated, "discarded")
+	require.Equal(t, scoped, gjson.Get(updated, "session_id").Str)
+	require.Equal(t, counter, gjson.Get(updated, "counter").Raw)
+}
 
 func TestCodexTurnMetadataRewritePreservesHeaderSafeJSON(t *testing.T) {
 	account := newTestOAuthAccount(1, map[string]any{codexFingerprintModeExtraKey: "session"})

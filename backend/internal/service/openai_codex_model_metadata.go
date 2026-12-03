@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai/codexcatalog"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -122,7 +123,12 @@ func accountCodexToolCapabilities(account *Account, modelID string) map[string]j
 			target = "gpt-6-astra"
 		}
 		_, disabled := apiKeyCodexModelsWithoutResponsesLite[target]
-		if disabled && bytes.Equal(capabilities["use_responses_lite"], []byte("true")) {
+		if official && codexcatalog.Lookup(target) != nil {
+			capabilities["use_responses_lite"] = json.RawMessage("false")
+			if _, declared := capabilities["tool_mode"]; !declared {
+				capabilities["tool_mode"] = json.RawMessage("null")
+			}
+		} else if disabled && bytes.Equal(capabilities["use_responses_lite"], []byte("true")) {
 			capabilities["use_responses_lite"] = json.RawMessage("false")
 		}
 	}
@@ -229,6 +235,7 @@ func groupCodexModelMetadata(
 	candidates := make([]UpstreamModelMetadata, 0)
 	missingMetadata := false
 	audioInput := true
+	useBundledCatalog := true
 	for i := range accounts {
 		account := &accounts[i]
 		if !codexAccountServesPlatformModel(account, platform, modelID) {
@@ -252,6 +259,7 @@ func groupCodexModelMetadata(
 		if strings.TrimSpace(lookupModel) != modelID {
 			publicAlias = true
 		}
+		useBundledCatalog = useBundledCatalog && isOfficialOpenAICodexAccount(account)
 		metadata, ok := account.GetUpstreamModelMetadata(lookupModel)
 		audioInput = audioInput && accountCodexModelSupportsAudioInput(account, lookupModel, metadata.InputModalities)
 		if !ok {
@@ -280,6 +288,7 @@ func groupCodexModelMetadata(
 		metadata.Description = configuredCodexCustomDescription
 	}
 	metadata.audioInput = audioInput
+	metadata.useBundledCatalog = useBundledCatalog
 	return metadata, true
 }
 

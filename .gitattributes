@@ -4,6 +4,9 @@ backend/migrations/*.sql text eol=lf
 # Go 源代码文件
 *.go text eol=lf
 
+# Codex 内置模型目录需要保留官方文件的字节和校验值
+backend/internal/pkg/openai/codexcatalog/models.json text eol=lf
+
 # 前端 源代码文件
 *.ts text eol=lf
 *.tsx text eol=lf

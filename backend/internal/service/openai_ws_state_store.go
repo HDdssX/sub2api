@@ -13,6 +13,7 @@ import (
 
 const (
 	openAIWSResponseAccountCachePrefix = "openai:response:"
+	openAIWSUpgradeRefusalPrefix       = "openai:ws-upgrade-refusal:"
 	openAIHTTPResponseOwnerUserPrefix  = "openai:http-response-owner:user:"
 	openAIHTTPResponseOwnerKeyPrefix   = "openai:http-response-owner:key:"
 	openAIWSStateStoreCleanupInterval  = time.Minute
@@ -69,6 +70,8 @@ type OpenAIWSStateStore interface {
 	BindResponseAccount(ctx context.Context, groupID int64, responseID string, accountID int64, ttl time.Duration) error
 	GetResponseAccount(ctx context.Context, groupID int64, responseID string) (int64, error)
 	DeleteResponseAccount(ctx context.Context, groupID int64, responseID string) error
+	BindUpgradeRefusal(ctx context.Context, groupID int64, sessionKey string, accountID int64, ttl time.Duration) error
+	HasUpgradeRefusal(ctx context.Context, groupID int64, sessionKey string) bool
 	BindHTTPResponseOwner(ctx context.Context, groupID int64, responseID string, userID, apiKeyID int64, ttl time.Duration) error
 	GetHTTPResponseOwner(ctx context.Context, groupID int64, responseID string) (userID, apiKeyID int64, found bool, err error)
 
@@ -150,10 +153,10 @@ func (s *defaultOpenAIWSStateStore) BindHTTPResponseOwner(ctx context.Context, g
 	}
 	cacheCtx, cancel := withOpenAIWSStateStoreRedisTimeout(ctx)
 	defer cancel()
-	if err := s.cache.SetSessionAccountID(cacheCtx, groupID, openAIHTTPResponseOwnerCacheKey(openAIHTTPResponseOwnerUserPrefix, id), userID, ttl); err != nil {
+	if err := s.cache.SetSessionAccountID(cacheCtx, groupID, openAIWSBindingCacheKey(openAIHTTPResponseOwnerUserPrefix, id), userID, ttl); err != nil {
 		return err
 	}
-	return s.cache.SetSessionAccountID(cacheCtx, groupID, openAIHTTPResponseOwnerCacheKey(openAIHTTPResponseOwnerKeyPrefix, id), apiKeyID, ttl)
+	return s.cache.SetSessionAccountID(cacheCtx, groupID, openAIWSBindingCacheKey(openAIHTTPResponseOwnerKeyPrefix, id), apiKeyID, ttl)
 }
 
 func (s *defaultOpenAIWSStateStore) GetHTTPResponseOwner(ctx context.Context, groupID int64, responseID string) (int64, int64, bool, error) {
@@ -177,11 +180,11 @@ func (s *defaultOpenAIWSStateStore) GetHTTPResponseOwner(ctx context.Context, gr
 	}
 	cacheCtx, cancel := withOpenAIWSStateStoreRedisTimeout(ctx)
 	defer cancel()
-	userID, err := s.cache.GetSessionAccountID(cacheCtx, groupID, openAIHTTPResponseOwnerCacheKey(openAIHTTPResponseOwnerUserPrefix, id))
+	userID, err := s.cache.GetSessionAccountID(cacheCtx, groupID, openAIWSBindingCacheKey(openAIHTTPResponseOwnerUserPrefix, id))
 	if err != nil || userID <= 0 {
 		return 0, 0, false, err
 	}
-	apiKeyID, err := s.cache.GetSessionAccountID(cacheCtx, groupID, openAIHTTPResponseOwnerCacheKey(openAIHTTPResponseOwnerKeyPrefix, id))
+	apiKeyID, err := s.cache.GetSessionAccountID(cacheCtx, groupID, openAIWSBindingCacheKey(openAIHTTPResponseOwnerKeyPrefix, id))
 	if err != nil || apiKeyID <= 0 {
 		return 0, 0, false, err
 	}
@@ -197,14 +200,28 @@ func (s *defaultOpenAIWSStateStore) GetHTTPResponseOwner(ctx context.Context, gr
 
 func (s *defaultOpenAIWSStateStore) BindResponseAccount(ctx context.Context, groupID int64, responseID string, accountID int64, ttl time.Duration) error {
 	id := normalizeOpenAIWSResponseID(responseID)
-	if id == "" || accountID <= 0 {
+	if id == "" {
+		return nil
+	}
+	return s.bindAccount(ctx, groupID, openAIWSResponseAccountCacheKey(id), accountID, ttl)
+}
+
+func (s *defaultOpenAIWSStateStore) BindUpgradeRefusal(ctx context.Context, groupID int64, sessionKey string, accountID int64, ttl time.Duration) error {
+	if sessionKey == "" {
+		return nil
+	}
+	return s.bindAccount(ctx, groupID, openAIWSBindingCacheKey(openAIWSUpgradeRefusalPrefix, sessionKey), accountID, ttl)
+}
+
+func (s *defaultOpenAIWSStateStore) bindAccount(ctx context.Context, groupID int64, cacheKey string, accountID int64, ttl time.Duration) error {
+	if accountID <= 0 {
 		return nil
 	}
 	ttl = normalizeOpenAIWSTTL(ttl)
 	s.maybeCleanup()
 
 	expiresAt := time.Now().Add(ttl)
-	mapKey := openAIWSResponseAccountMapKey(groupID, id)
+	mapKey := openAIWSResponseAccountMapKey(groupID, cacheKey)
 	s.responseToAccountMu.Lock()
 	ensureBindingCapacity(s.responseToAccount, mapKey, openAIWSStateStoreMaxEntriesPerMap)
 	s.responseToAccount[mapKey] = openAIWSAccountBinding{accountID: accountID, expiresAt: expiresAt}
@@ -213,7 +230,6 @@ func (s *defaultOpenAIWSStateStore) BindResponseAccount(ctx context.Context, gro
 	if s.cache == nil {
 		return nil
 	}
-	cacheKey := openAIWSResponseAccountCacheKey(id)
 	cacheCtx, cancel := withOpenAIWSStateStoreRedisTimeout(ctx)
 	defer cancel()
 	return s.cache.SetSessionAccountID(cacheCtx, groupID, cacheKey, accountID, ttl)
@@ -240,10 +256,22 @@ func (s *defaultOpenAIWSStateStore) GetResponseAccount(ctx context.Context, grou
 	if id == "" {
 		return 0, nil
 	}
+	return s.getAccount(ctx, groupID, openAIWSResponseAccountCacheKey(id))
+}
+
+func (s *defaultOpenAIWSStateStore) HasUpgradeRefusal(ctx context.Context, groupID int64, sessionKey string) bool {
+	if sessionKey == "" {
+		return false
+	}
+	id, _ := s.getAccount(ctx, groupID, openAIWSBindingCacheKey(openAIWSUpgradeRefusalPrefix, sessionKey))
+	return id > 0
+}
+
+func (s *defaultOpenAIWSStateStore) getAccount(ctx context.Context, groupID int64, cacheKey string) (int64, error) {
 	s.maybeCleanup()
 
 	now := time.Now()
-	mapKey := openAIWSResponseAccountMapKey(groupID, id)
+	mapKey := openAIWSResponseAccountMapKey(groupID, cacheKey)
 	s.responseToAccountMu.RLock()
 	if binding, ok := s.responseToAccount[mapKey]; ok {
 		if now.Before(binding.expiresAt) {
@@ -258,7 +286,6 @@ func (s *defaultOpenAIWSStateStore) GetResponseAccount(ctx context.Context, grou
 		return 0, nil
 	}
 
-	cacheKey := openAIWSResponseAccountCacheKey(id)
 	cacheCtx, cancel := withOpenAIWSStateStoreRedisTimeout(ctx)
 	defer cancel()
 	accountID, err := s.cache.GetSessionAccountID(cacheCtx, groupID, cacheKey)
@@ -274,8 +301,9 @@ func (s *defaultOpenAIWSStateStore) DeleteResponseAccount(ctx context.Context, g
 	if id == "" {
 		return nil
 	}
+	cacheKey := openAIWSResponseAccountCacheKey(id)
 	s.responseToAccountMu.Lock()
-	delete(s.responseToAccount, openAIWSResponseAccountMapKey(groupID, id))
+	delete(s.responseToAccount, openAIWSResponseAccountMapKey(groupID, cacheKey))
 	s.responseToAccountMu.Unlock()
 
 	if s.cache == nil {
@@ -283,7 +311,7 @@ func (s *defaultOpenAIWSStateStore) DeleteResponseAccount(ctx context.Context, g
 	}
 	cacheCtx, cancel := withOpenAIWSStateStoreRedisTimeout(ctx)
 	defer cancel()
-	return s.cache.DeleteSessionAccountID(cacheCtx, groupID, openAIWSResponseAccountCacheKey(id))
+	return s.cache.DeleteSessionAccountID(cacheCtx, groupID, cacheKey)
 }
 
 func (s *defaultOpenAIWSStateStore) BindResponseConn(responseID, connID string, ttl time.Duration) {
@@ -629,12 +657,11 @@ func normalizeOpenAIWSResponseID(responseID string) string {
 }
 
 func openAIWSResponseAccountCacheKey(responseID string) string {
-	sum := sha256.Sum256([]byte(responseID))
-	return openAIWSResponseAccountCachePrefix + hex.EncodeToString(sum[:])
+	return openAIWSBindingCacheKey(openAIWSResponseAccountCachePrefix, responseID)
 }
 
-func openAIHTTPResponseOwnerCacheKey(prefix, responseID string) string {
-	sum := sha256.Sum256([]byte(responseID))
+func openAIWSBindingCacheKey(prefix, value string) string {
+	sum := sha256.Sum256([]byte(value))
 	return prefix + hex.EncodeToString(sum[:])
 }
 

@@ -64,6 +64,7 @@ class ReleaseMatrixTest(unittest.TestCase):
         self.assertEqual(leaf['builds'][0]['goos'], ['darwin'])
         self.assertEqual(leaf['builds'][0]['goarch'], ['arm64'])
         self.assertEqual(leaf['builds'][0]['ignore'], [])
+        original['archives'][0]['files'].append('sub2api-codex-transport')
         self.assertEqual(leaf['archives'], original['archives'])
         self.assertEqual(leaf['release'], original['release'])
         self.assertFalse(leaf['dockers'])
@@ -115,7 +116,10 @@ class ReleaseMatrixTest(unittest.TestCase):
         Path('deploy/docker-entrypoint.sh').write_text('#!/bin/sh\nexec /app/sub2api\n')
         Path('backend/resources').mkdir()
         Path('backend/resources/data').write_text('fixture')
+        Path('backend/codex-transport').mkdir()
+        Path('backend/codex-transport/Cargo.lock').write_text('fixture')
         release.contexts(args)
+        self.assertEqual((Path(args.output) / 'amd64/backend/codex-transport/Cargo.lock').read_text(), 'fixture')
         for arch in ('amd64', 'arm64'):
             binary = Path('contexts') / arch / 'sub2api'
             self.assertEqual(binary.read_bytes(), b'fixture')

@@ -393,6 +393,50 @@ func TestOpenAIGatewayService_OAuthRetriesExactRejectedStatus(t *testing.T) {
 	require.False(t, gjson.GetBytes(upstream.bodies[1], "input.0.status").Exists())
 }
 
+func TestOpenAIGatewayService_OAuthRetriesRejectedContentAttribution(t *testing.T) {
+	const first = `{"type":"message","role":"user","content":"hello","internal_chat_message_metadata_passthrough":{"turn_id":"t1","content_item_kinds":["text"],"content_item_metadata":[{"provenance":{"type":"user"}}]}}`
+	const second = `{"type":"message","role":"user","content":"again","internal_chat_message_metadata_passthrough":{"content_item_kinds":["text"]}}`
+	body := []byte(`{"model":"gpt-5.5","stream":true,"instructions":"test","input":[` + first + "," + second + "]}")
+	upstream := &httpUpstreamRecorder{responses: []*http.Response{
+		newOpenAIRejectedFieldTestResponse(http.StatusBadRequest, `{"error":{"code":"unknown_parameter","message":"Unknown parameter: 'input[0].internal_chat_message_metadata_passthrough.content_item_kinds'.","param":"input[0].internal_chat_message_metadata_passthrough.content_item_kinds"}}`),
+		newOpenAIRejectedFieldTestResponse(http.StatusOK, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_ok\",\"output\":[],\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\ndata: [DONE]\n\n"),
+	}}
+	upstream.responses[1].Header.Set("Content-Type", "text/event-stream")
+	_, err := newOpenAIRejectedFieldTestService(upstream).Forward(
+		context.Background(), newOpenAIRejectedFieldTestContext(body), newOpenAIOAuthNamespaceTestAccount(), body,
+	)
+	require.NoError(t, err)
+	require.Len(t, upstream.bodies, 2)
+	const field = "input.0.internal_chat_message_metadata_passthrough"
+	require.Equal(t, `["text"]`, gjson.GetBytes(upstream.bodies[0], field+".content_item_kinds").Raw)
+	require.False(t, gjson.GetBytes(upstream.bodies[1], field+".content_item_kinds").Exists())
+	require.Equal(t, "t1", gjson.GetBytes(upstream.bodies[1], field+".turn_id").Str)
+	require.Equal(t, "user", gjson.GetBytes(upstream.bodies[1], field+".content_item_metadata.0.provenance.type").Str)
+	require.False(t, gjson.GetBytes(upstream.bodies[1], "input.1."+codexInputMetadataField).Exists())
+}
+
+func TestRejectedCodexContentAttributionPaths(t *testing.T) {
+	const input = `{"input":[{"internal_chat_message_metadata_passthrough":{"content_item_metadata":[{"provenance":{"type":"user"}}]},"content":[{"internal_chat_message_metadata_passthrough":{"content_item_metadata":["user data"]}}]}]}`
+	const prefix = "input[0]." + codexInputMetadataField
+	for _, reject := range []string{prefix, prefix + ".content_item_metadata"} {
+		reply := []byte(fmt.Sprintf(`{"error":{"message":"Unsupported parameter: '%s'."}}`, reject))
+		out, _, changed, err := normalizeOpenAIResponsesRejectedFieldRetryBody(http.StatusBadRequest, []byte(input), reply)
+		require.NoError(t, err)
+		require.True(t, changed)
+		require.False(t, gjson.GetBytes(out, "input.0."+codexInputMetadataField).Exists())
+		require.Equal(t, "user data", gjson.GetBytes(out, "input.0.content.0."+codexInputMetadataField+".content_item_metadata.0").Str)
+		_, _, again, err := normalizeOpenAIResponsesRejectedFieldRetryBody(http.StatusBadRequest, out, reply)
+		require.NoError(t, err)
+		require.False(t, again)
+	}
+	for _, reject := range []string{prefix + ".content_item_metadata[0]", prefix + ".content_item_metadata[0].provenance", prefix + ".turn_id", "input[8]." + codexInputMetadataField} {
+		reply := []byte(fmt.Sprintf(`{"error":{"code":"unknown_parameter","message":"Unknown parameter: %s."}}`, reject))
+		_, _, changed, err := normalizeOpenAIResponsesRejectedFieldRetryBody(http.StatusBadRequest, []byte(input), reply)
+		require.NoError(t, err)
+		require.False(t, changed, reject)
+	}
+}
+
 func TestOpenAIGatewayService_APIKeyRetriesExactRejectedNullMessageContent(t *testing.T) {
 	body := []byte(`{"model":"gpt-5.5","stream":false,"input":[{"type":"message","role":"assistant","content":null},{"type":"message","role":"user","content":"continue"}]}`)
 	upstream := &httpUpstreamRecorder{responses: []*http.Response{

@@ -2,12 +2,14 @@ package service
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bufio"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -240,43 +242,10 @@ func (s *UpdateService) applyReleaseAssets(ctx context.Context, releaseAssets []
 		}
 	}
 
-	// Extract binary from archive
-	newBinaryPath := filepath.Join(tempDir, "sub2api")
-	if err := s.extractBinary(archivePath, newBinaryPath); err != nil {
+	if err := extractReleaseExecutables(archivePath, tempDir); err != nil {
 		return fmt.Errorf("extraction failed: %w", err)
 	}
-
-	// Set executable permission before replacement
-	if err := os.Chmod(newBinaryPath, 0755); err != nil {
-		return fmt.Errorf("chmod failed: %w", err)
-	}
-
-	// Atomic replacement using rename pattern:
-	// 1. Rename current -> backup (atomic on Unix)
-	// 2. Rename new -> current (atomic on Unix, same filesystem)
-	// If step 2 fails, restore backup
-	backupPath := exePath + ".backup"
-
-	// Remove old backup if exists
-	_ = os.Remove(backupPath)
-
-	// Step 1: Move current binary to backup
-	if err := os.Rename(exePath, backupPath); err != nil {
-		return fmt.Errorf("backup failed: %w", err)
-	}
-
-	// Step 2: Move new binary to target location (atomic, same filesystem)
-	if err := os.Rename(newBinaryPath, exePath); err != nil {
-		// Restore backup on failure
-		if restoreErr := os.Rename(backupPath, exePath); restoreErr != nil {
-			return fmt.Errorf("replace failed and restore failed: %w (restore error: %v)", err, restoreErr)
-		}
-		return fmt.Errorf("replace failed (restored backup): %w", err)
-	}
-
-	// Success - backup file is kept for rollback capability
-	// It will be cleaned up on next successful update
-	return nil
+	return installReleaseExecutables(exePath, tempDir, false)
 }
 
 // Rollback restores the previous version
@@ -290,17 +259,78 @@ func (s *UpdateService) Rollback() error {
 		return fmt.Errorf("failed to resolve symlinks: %w", err)
 	}
 
-	backupFile := exePath + ".backup"
-	if _, err := os.Stat(backupFile); os.IsNotExist(err) {
-		return fmt.Errorf("no backup found")
+	if _, err := os.Stat(exePath + ".backup"); err != nil {
+		return fmt.Errorf("no backup found: %w", err)
 	}
-
-	// Replace current with backup
-	if err := os.Rename(backupFile, exePath); err != nil {
-		return fmt.Errorf("rollback failed: %w", err)
+	dir, err := os.MkdirTemp(filepath.Dir(exePath), ".sub2api-rollback-*")
+	if err != nil {
+		return err
 	}
+	defer os.RemoveAll(dir)
+	return installReleaseExecutables(exePath, dir, true)
+}
 
+// The admin operation lock serializes installs and rollbacks. Keep both
+// binaries and their previous backups recoverable if an individual rename fails.
+func installReleaseExecutables(server, staging string, rollback bool) (err error) {
+	type move struct{ from, to string }
+	var completed []move
+	rename := func(from, to string, optional bool) error {
+		err := os.Rename(from, to)
+		if optional && os.IsNotExist(err) {
+			if _, srcErr := os.Lstat(from); os.IsNotExist(srcErr) {
+				return nil
+			}
+		}
+		if err == nil {
+			completed = append(completed, move{from, to})
+		}
+		return err
+	}
+	defer func() {
+		if err == nil {
+			return
+		}
+		for i := len(completed) - 1; i >= 0; i-- {
+			step := completed[i]
+			err = errors.Join(err, os.Rename(step.to, step.from))
+		}
+	}()
+
+	for _, dst := range []string{filepath.Join(filepath.Dir(server), nativeReleaseName()), server} {
+		name := filepath.Base(dst)
+		source := filepath.Join(staging, name)
+		optional := dst != server // historical archives contained just the server
+		if !optional {
+			source = filepath.Join(staging, "sub2api")
+		}
+		if rollback {
+			if err = rename(dst, filepath.Join(staging, name+".current"), optional); err != nil {
+				return err
+			}
+			if err = rename(dst+".backup", dst, optional); err != nil {
+				return err
+			}
+			continue
+		}
+		if err = rename(dst+".backup", filepath.Join(staging, name+".oldbackup"), true); err != nil {
+			return err
+		}
+		if err = rename(dst, dst+".backup", optional); err != nil {
+			return err
+		}
+		if err = rename(source, dst, optional); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+func nativeReleaseName() string {
+	if runtime.GOOS == "windows" {
+		return "sub2api-codex-transport.exe"
+	}
+	return "sub2api-codex-transport"
 }
 
 // ListRollbackVersions returns up to maxRollbackVersions release versions that are
@@ -505,92 +535,104 @@ func (s *UpdateService) verifyChecksum(ctx context.Context, filePath, checksumUR
 	return fmt.Errorf("checksum not found for %s", fileName)
 }
 
-func (s *UpdateService) extractBinary(archivePath, destPath string) error {
-	f, err := os.Open(archivePath)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = f.Close() }()
-
-	var reader io.Reader = f
-
-	// Handle gzip compression
-	if strings.HasSuffix(archivePath, ".gz") || strings.HasSuffix(archivePath, ".tar.gz") || strings.HasSuffix(archivePath, ".tgz") {
-		gzr, err := gzip.NewReader(f)
+func extractReleaseExecutables(archive, dir string) error {
+	foundServer := false
+	// Ignore data files. Always write to one of two fixed paths in the private
+	// staging directory. Older release archives have no transport executable.
+	extract := func(name string, size int64, body io.Reader) error {
+		if !filepath.IsLocal(filepath.FromSlash(name)) || strings.Contains(name, "..") {
+			return fmt.Errorf("invalid archive path %q", name)
+		}
+		var dest string
+		switch filepath.Base(name) {
+		case "sub2api", "sub2api.exe":
+			dest = "sub2api"
+			foundServer = true
+		case "sub2api-codex-transport", "sub2api-codex-transport.exe":
+			dest = nativeReleaseName()
+		default:
+			return nil
+		}
+		if size < 0 || size > maxDownloadSize {
+			return fmt.Errorf("invalid binary size %d", size)
+		}
+		out, err := os.OpenFile(filepath.Join(dir, dest), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0755)
 		if err != nil {
 			return err
 		}
-		defer func() { _ = gzr.Close() }()
-		reader = gzr
+		_, err = io.CopyN(out, body, size)
+		return errors.Join(err, out.Close())
 	}
-
-	// Handle tar archive
-	if strings.Contains(archivePath, ".tar") {
-		tr := tar.NewReader(reader)
-		for {
-			hdr, err := tr.Next()
-			if err == io.EOF {
-				break
+	if strings.HasSuffix(archive, ".zip") {
+		z, err := zip.OpenReader(archive)
+		if err != nil {
+			return err
+		}
+		defer z.Close()
+		for _, entry := range z.File {
+			if !entry.Mode().IsRegular() {
+				continue
 			}
+			r, err := entry.Open()
 			if err != nil {
 				return err
 			}
-
-			// SECURITY: Prevent Zip Slip / Path Traversal attack
-			// Only allow files with safe base names, no directory traversal
-			baseName := filepath.Base(hdr.Name)
-
-			// Check for path traversal attempts
-			if strings.Contains(hdr.Name, "..") {
-				return fmt.Errorf("path traversal attempt detected: %s", hdr.Name)
+			err = errors.Join(extract(entry.Name, int64(entry.UncompressedSize64), r), r.Close())
+			if err != nil {
+				return err
 			}
-
-			// Validate the entry is a regular file
-			if hdr.Typeflag != tar.TypeReg {
-				continue // Skip directories and special files
+		}
+	} else {
+		f, err := os.Open(archive)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		var r io.Reader = f
+		if strings.HasSuffix(archive, ".gz") || strings.HasSuffix(archive, ".tgz") {
+			gz, err := gzip.NewReader(f)
+			if err != nil {
+				return err
 			}
-
-			// Only extract the specific binary we need
-			if baseName == "sub2api" || baseName == "sub2api.exe" {
-				// Additional security: limit file size (max 500MB)
-				const maxBinarySize = 500 * 1024 * 1024
-				if hdr.Size > maxBinarySize {
-					return fmt.Errorf("binary too large: %d bytes (max %d)", hdr.Size, maxBinarySize)
+			defer gz.Close()
+			r = gz
+		}
+		if strings.Contains(filepath.Base(archive), ".tar") || strings.HasSuffix(archive, ".tgz") {
+			tr := tar.NewReader(r)
+			for {
+				h, err := tr.Next()
+				if err == io.EOF {
+					break
 				}
-
-				out, err := os.Create(destPath)
 				if err != nil {
 					return err
 				}
-
-				// Use LimitReader to prevent decompression bombs
-				limited := io.LimitReader(tr, maxBinarySize)
-				if _, err := io.Copy(out, limited); err != nil {
-					_ = out.Close()
-					return err
+				if h.Typeflag == tar.TypeReg {
+					if err := extract(h.Name, h.Size, tr); err != nil {
+						return err
+					}
 				}
-				if err := out.Close(); err != nil {
-					return err
-				}
-				return nil
 			}
+		} else {
+			// Plain server binaries remain supported.
+			out, err := os.OpenFile(filepath.Join(dir, "sub2api"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0755)
+			if err != nil {
+				return err
+			}
+			n, err := io.Copy(out, io.LimitReader(r, maxDownloadSize+1))
+			if err = errors.Join(err, out.Close()); err != nil {
+				return err
+			}
+			if n > maxDownloadSize {
+				return errors.New("binary exceeds size limit")
+			}
+			foundServer = true
 		}
-		return fmt.Errorf("binary not found in archive")
 	}
-
-	// Direct copy for non-tar files (with size limit)
-	const maxBinarySize = 500 * 1024 * 1024
-	out, err := os.Create(destPath)
-	if err != nil {
-		return err
+	if !foundServer {
+		return errors.New("server binary not found in archive")
 	}
-
-	limited := io.LimitReader(reader, maxBinarySize)
-	if _, err := io.Copy(out, limited); err != nil {
-		_ = out.Close()
-		return err
-	}
-	return out.Close()
+	return nil
 }
 
 func (s *UpdateService) getFromCache(ctx context.Context) (*UpdateInfo, error) {

@@ -27,6 +27,57 @@ type stagedPassthroughFrame struct {
 	err         error
 }
 
+func TestWSContentMetadataRetryBeforeOutput(t *testing.T) {
+	const request = `{"type":"response.create","input":[{"type":"message","role":"user","content":"hello","internal_chat_message_metadata_passthrough":{"turn_id":"turn","content_item_kinds":["text"]}}]}`
+	const rejection = `{"type":"error","status":400,"error":{"code":"unknown_parameter","param":"input[0].internal_chat_message_metadata_passthrough.content_item_kinds"}}`
+	const completed = `{"type":"response.completed","response":{"id":"r1"}}`
+	for _, tt := range []struct {
+		name        string
+		before      string
+		cancel      bool
+		retryResult string
+	}{
+		{"schema rejection", "", false, completed},
+		{"repeated rejection", "", false, rejection},
+		{"already started", `{"type":"response.created"}`, false, ""},
+		{"cancelled", "", true, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			wire := &fakePassthroughFrameConn{}
+			conn := &openAIWSContentMetadataConn{FrameConn: wire}
+			input := []byte(request)
+			require.NoError(t, conn.WriteFrame(t.Context(), coderws.MessageText, input))
+			require.Equal(t, request, string(wire.writes[0]))
+			clear(input) // The sender may reuse its buffer after WriteFrame returns.
+			if tt.before != "" {
+				wire.reads = append(wire.reads, []byte(tt.before))
+				_, frame, err := conn.ReadFrame(t.Context())
+				require.NoError(t, err)
+				require.Equal(t, tt.before, string(frame))
+			}
+			if tt.cancel {
+				require.NoError(t, conn.WriteFrame(t.Context(), coderws.MessageText, []byte(`{"type":"response.cancel"}`)))
+			}
+			initialWrites := len(wire.writes)
+			wire.reads = append(wire.reads, []byte(rejection))
+			if tt.retryResult != "" {
+				wire.reads = append(wire.reads, []byte(tt.retryResult))
+			}
+			_, frame, err := conn.ReadFrame(t.Context())
+			require.NoError(t, err)
+			if tt.retryResult == "" {
+				require.Equal(t, rejection, string(frame))
+				require.Len(t, wire.writes, initialWrites)
+				return
+			}
+			require.Equal(t, tt.retryResult, string(frame))
+			require.Len(t, wire.writes, initialWrites+1)
+			require.Equal(t, "turn", gjson.GetBytes(wire.writes[1], "input.0."+codexInputMetadataField+".turn_id").Str)
+			require.False(t, gjson.GetBytes(wire.writes[1], "input.0."+codexInputMetadataField+".content_item_kinds").Exists())
+		})
+	}
+}
+
 type stagedPassthroughConn struct {
 	frames    chan stagedPassthroughFrame
 	writes    chan []byte

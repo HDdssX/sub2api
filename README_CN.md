@@ -235,6 +235,34 @@ underscores_in_headers on;
 
 Nginx 默认会丢弃名称中含下划线的请求头（如 `session_id`），这会导致多账号环境下的粘性会话功能失效。
 
+## OpenAI 上游请求
+
+本 fork 以 Codex CLI 0.173.0 为基准。源码镜像中的 `sub2api-codex-transport` 直接链接该版本的 `codex-http-client` 和 `codex-websocket-client`。sub2api 通过子进程管道传入所选账号的请求，Rust 客户端与上游建立连接。每个连接池沿用网关的账号和出口隔离策略。[Codex 源码](https://github.com/openai/codex/tree/rust-v0.173.0/codex-rs)
+
+| 调用 | 上游行为 |
+| --- | --- |
+| 官方 Responses 推理 | `POST /responses` 请求 SSE。流式调用逐段返回。同步调用由网关读取完成事件并返回 JSON。ChatGPT 的普通 HTTP 推理请求使用 Zstandard 压缩。 |
+| Responses WebSocket | 官方连接器协商 WebSocket 及压缩扩展。sub2api 处理下游连接、会话复用和计费。 |
+| 模型目录 | Codex 目录请求使用 `GET /models?client_version=…`，支持 ETag。默认 OpenAI 项目 Key 从 Codex 后端取模型描述，显式配置的提供商使用自己的目录端点。上游只返回 ID 时，按所选账号和分组用同版本内置目录补齐模型描述。 |
+| 现有 sub2api 同步接口 | 显式调用 `/responses/compact` 与 `/responses/input_tokens` 的客户端继续收到同步响应。Codex CLI 0.173.0 自己的上下文压缩复用 Responses，并在轮次元数据中标记 `compaction`。 |
+
+官方上游请求使用 Codex 的 UA、Originator 和版本头。默认 UA 使用运行环境中的系统、架构和终端。私有的 `X-Sub2api-*` 控制头仅在本地使用。管理员配置的上游、自定义请求头及传输插件继续按账号设置生效。
+
+从源码部署可在仓库根目录执行 `make build-backend`，生成的两个可执行文件需要放在同一目录。也可通过 `SUB2API_CODEX_TRANSPORT_BIN` 指向单独安装的原生传输程序。主 Dockerfile 构建的镜像已包含该程序。
+
+原生传输可用于官方上游的直连和 HTTP/HTTPS 代理。缺少原生程序时，官方接口中止发送，运维错误记录会给出安装提示。已配置 `gateway.codex_relay_socket` 时，官方项目 Key 的同步 POST 也可由独立容器中的 `codex responses-api-proxy` 发送。兼容上游和专用凭据沿用各自的发送方式。上游已接收的 POST 在响应丢失时不会由发送层重复提交。
+
+安装同版本官方 CLI 并构建网关后，可从仓库根目录执行 `make -C backend test-codex-parity`。在安装了 MinGW Make 的 Windows 上使用 `mingw32-make -C backend test-codex-parity`。测试使用临时凭据和本地 TLS 上游，给远程模型目录加上专用显示名称，再比较官方 CLI 直连和经网关读取的完整目录。
+
+测试对每个模型检查 SSE 请求和 WebSocket 预热、推理帧。双轮测试由 CLI 实际执行本地 `update_plan` 工具，再检查回传的工具结果与调用 ID。项目 API Key 和共享 OAuth 两条路径都验证首段文本能实时到达。上游在发送首段文本后返回 `response.failed` 时，测试比较官方 CLI 直连和经网关收到的错误，并检查退出码。
+
+在 Windows 上用 Codex CLI `0.173.0` 对 14 个模型做本地对照时，按测试规则映射动态 ID 后，16 个 SSE 请求的解压请求体和 31 个 WebSocket 帧均逐字节一致。共享 OAuth 的整请求严格对照仍会返回失败。这 47 次比较均有两个请求头不同。
+
+| 请求头 | 原生 `codex exec` 推理 | sub2api 共享 OAuth 转发（本次测试） |
+| --- | --- | --- |
+| `User-Agent` | `codex_exec/0.173.0 (Windows 10.0.26300; x86_64) dumb (codex_exec; 0.173.0)` | `codex_cli_rs/0.173.0 (Windows 10.0.26300; x86_64) dumb` |
+| `Originator` | `codex_exec` | `codex_cli_rs` |
+
 ## Codex Fast/Flex 策略说明
 
 管理员后台的 `系统设置 -> 网关服务 -> OpenAI Fast/Flex 策略` 只负责处理请求体中的 `service_tier`，不会修改 Codex 客户端的模型目录，也不会让 Codex UI 自动出现 Speed 或 `/fast` 选项。

@@ -105,6 +105,36 @@ func TestFilterCodexInput_AdditionalToolsUUID(t *testing.T) {
 	})
 }
 
+func TestCodexDeclarationReferenceWireVersions(t *testing.T) {
+	const original = "at_00112233-4455-4677-8899-aabbccddeeff"
+	const compact = "at_00112233445546778899aabbccddeeff"
+	body := []byte(`{"type":"response.create","model":"gpt-5.6-sol","input":[{"type":"additional_tools","role":"developer","id":"` + original + `","tools":[]},{"type":"item_reference","id":"` + original + `"}]}`)
+	account := &Account{Platform: PlatformOpenAI, Type: AccountTypeOAuth}
+	for _, tc := range []struct{ ua, want string }{
+		{"codex_exec/0.173.0 (Mac OS; arm64)", original},
+		{"codex_cli_rs/0.173.1", original},
+		{"codex_cli_rs/0.167.0", compact},
+		{"external-client/10.0.0", compact},
+	} {
+		t.Run(tc.ua, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
+			c.Request.Header.Set("User-Agent", tc.ua)
+			out, _, err := normalizeOpenAIResponsesWebSocketCompatibilityBodyWithConfig(nil, c, body, account, false)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, gjson.GetBytes(out, "input.0.id").Str)
+			require.Equal(t, tc.want, gjson.GetBytes(out, "input.1.id").Str)
+			var input []any
+			require.NoError(t, json.Unmarshal([]byte(gjson.GetBytes(body, "input").Raw), &input))
+			items := filterCodexInputWithOptions(input, codexInputFilterOptions{
+				PreserveReferences: true, PreserveDeclarationIDs: codexPreservesWireItemIDs(c),
+			})
+			require.Equal(t, tc.want, items[0].(map[string]any)["id"])
+			require.Equal(t, tc.want, items[1].(map[string]any)["id"])
+		})
+	}
+}
+
 func TestOpenAIResponsesCompatibility_AdditionalToolsUUID(t *testing.T) {
 	const uuidID = "at_00112233-4455-4677-8899-aabbccddeeff"
 	const compactID = "at_00112233445546778899aabbccddeeff"

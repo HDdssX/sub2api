@@ -91,13 +91,10 @@ func isOpenAIUpstreamConnectionResetError(err error) bool {
 	return false
 }
 
-// openAIUpstreamRequestMayHaveReachedUpstreamViaPlugin reports a plugin hand-off
-// that may already have executed upstream. Replaying it could duplicate side
-// effects (and billing), so the reset retry is skipped — the same guard
-// handleOpenAIUpstreamTransportError applies before failing over.
-func openAIUpstreamRequestMayHaveReachedUpstreamViaPlugin(err error) bool {
-	var pluginErr *PluginTransportError
-	return errors.As(err, &pluginErr) && pluginErr != nil && pluginErr.RequestSent
+// A relay can lose its connection after the provider has accepted a POST. Replaying that request could duplicate work and billing.
+func openAIUpstreamDeliveryUncertain(err error) bool {
+	var delivery interface{ MayHaveReachedUpstream() bool }
+	return errors.As(err, &delivery) && delivery.MayHaveReachedUpstream()
 }
 
 // openAIUpstreamResetRetryAllowed reports whether the attempt that just failed

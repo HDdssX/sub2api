@@ -656,7 +656,11 @@ download_and_extract() {
     # Create install directory
     mkdir -p "$INSTALL_DIR"
 
-    # Copy binary
+    # Older releases contain only the server. Newer releases also bundle its
+    # native upstream transport, which is discovered beside the executable.
+    if [ -f "$TEMP_DIR/sub2api-codex-transport" ]; then
+        install -m 0755 "$TEMP_DIR/sub2api-codex-transport" "$INSTALL_DIR/sub2api-codex-transport"
+    fi
     cp "$TEMP_DIR/sub2api" "$INSTALL_DIR/sub2api"
     chmod +x "$INSTALL_DIR/sub2api"
 
