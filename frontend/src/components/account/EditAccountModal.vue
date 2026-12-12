@@ -4265,6 +4265,9 @@ const openaiPassthroughModelFilterEnabled = ref(false)
 const openaiFlattenNamespacesEnabled = ref(false)
 const openAILongContextBillingEnabled = ref(false)
 const openAIIgnoreDefaultServiceTierDowngradeEnabled = ref(false)
+watch(editBaseUrl, () => {
+  openAIIgnoreDefaultServiceTierDowngradeEnabled.value = false
+}, { flush: 'sync' })
 const ignoreDefaultTierDowngrade = computed<boolean>(() =>
   isCustomOpenAIBaseUrl(editBaseUrl.value) && openAIIgnoreDefaultServiceTierDowngradeEnabled.value
 )
@@ -4823,8 +4826,6 @@ const syncFormFromAccount = (newAccount: Account | null) => {
       : ''
     openAICompactMode.value = (extra?.openai_compact_mode as OpenAICompactMode) || 'auto'
     if (newAccount.type === 'apikey') {
-      openAIIgnoreDefaultServiceTierDowngradeEnabled.value =
-        extra?.[OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_EXTRA_KEY] === true
       openAIResponsesMode.value = normalizeOpenAIResponsesMode(extra?.openai_responses_mode)
       openAIEndpointCapabilities.value = readOpenAIEndpointCapabilities(
         newAccount.credentials as Record<string, unknown> | undefined
@@ -5174,6 +5175,9 @@ const syncFormFromAccount = (newAccount: Account | null) => {
     selectedErrorCodes.value = []
   }
   editApiKey.value = ''
+  openAIIgnoreDefaultServiceTierDowngradeEnabled.value =
+    newAccount.platform === 'openai' && newAccount.type === 'apikey' &&
+    isCustomOpenAIBaseUrl(editBaseUrl.value) && extra?.[OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_EXTRA_KEY] === true
   savedBillingBaseUrl.value = billingBaseUrl.value
 }
 
