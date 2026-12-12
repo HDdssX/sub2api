@@ -2295,6 +2295,8 @@ describe('EditAccountModal temp-unschedulable rule scope', () => {
     wrapper.unmount()
   })
 })
+
+describe('EditAccountModal OpenAI service tier billing', () => {
   it('loads, toggles, and clears openai_ignore_default_service_tier_downgrade on OpenAI API key accounts', async () => {
     const account = {
       ...buildAccount(),
