@@ -467,6 +467,12 @@
           </button>
 
         </div>
+        <div v-if="isOAuthFlow" class="mt-3 flex flex-wrap items-center gap-3">
+          <button type="button" class="btn btn-secondary" data-testid="team-quick-auth" @click="startTeamAuth">
+            {{ t('admin.accounts.openai.teamQuickAuth') }}
+          </button>
+          <span class="text-xs text-gray-500">{{ t('admin.accounts.openai.teamDefaults') }}</span>
+        </div>
       </div>
 
       <!-- Account Type Selection (Grok) -->
@@ -3869,6 +3875,16 @@
 
     <!-- Step 2: OAuth Authorization -->
     <div v-else class="space-y-5">
+      <div v-if="teamPreset" class="space-y-2">
+        <p class="text-sm">{{ t('admin.accounts.openai.teamInstructions') }}</p>
+        <a
+          v-if="currentAuthUrl"
+          :href="currentAuthUrl"
+          class="btn btn-primary"
+          target="_blank"
+          rel="noopener noreferrer"
+        >{{ t('admin.accounts.openai.teamLogin') }}</a>
+      </div>
       <OAuthAuthorizationFlow
         ref="oauthFlowRef"
         :add-method="form.platform === 'anthropic' ? addMethod : 'oauth'"
@@ -3880,13 +3896,13 @@
         :show-proxy-warning="form.platform !== 'openai' && form.platform !== 'grok' && !!form.proxy_id"
         :allow-multiple="form.platform === 'anthropic'"
         :show-cookie-option="form.platform === 'anthropic'"
-        :show-refresh-token-option="form.platform === 'openai' || form.platform === 'antigravity' || form.platform === 'grok'"
-        :show-mobile-refresh-token-option="form.platform === 'openai'"
+        :show-refresh-token-option="(form.platform === 'openai' && !teamPreset) || form.platform === 'antigravity' || form.platform === 'grok'"
+        :show-mobile-refresh-token-option="form.platform === 'openai' && !teamPreset"
         :show-session-token-option="false"
         :show-access-token-option="false"
-        :show-codex-session-import-option="form.platform === 'openai'"
-        :show-agent-identity-option="form.platform === 'openai'"
-        :show-codex-pat-option="form.platform === 'openai'"
+        :show-codex-session-import-option="form.platform === 'openai' && !teamPreset"
+        :show-agent-identity-option="form.platform === 'openai' && !teamPreset"
+        :show-codex-pat-option="form.platform === 'openai' && !teamPreset"
         :show-sso-option="form.platform === 'grok'"
         :show-email-password-option="false"
         :show-manual-option="true"
@@ -4438,6 +4454,7 @@ interface Props {
 }
 
 const props = defineProps<Props>()
+const teamPreset = ref<{ groupId: number; proxyId: number } | null>(null)
 const emit = defineEmits<{
   close: []
   created: []
@@ -5787,6 +5804,7 @@ const submitCreateAccount = async (payload: CreateAccountRequest) => {
 
 // Methods
 const resetForm = () => {
+  teamPreset.value = null
   step.value = 1
   form.name = ''
   form.notes = ''
@@ -6434,7 +6452,29 @@ const handleSubmit = async () => {
   })
 }
 
+const startTeamAuth = async () => {
+  const group = props.groups.find(
+    g => g.platform === 'openai' && g.status === 'active' && g.name === '1'
+  )
+  if (!group) {
+    appStore.showError(t('admin.accounts.openai.teamGroupRequired'))
+    return
+  }
+  const active = props.proxies.filter(p => p.status === 'active')
+  const proxy = form.proxy_id == null && active.length === 1
+    ? active[0]
+    : active.find(p => p.id === form.proxy_id)
+  if (!proxy) {
+    appStore.showError(t('admin.accounts.openai.teamProxyRequired'))
+    return
+  }
+  teamPreset.value = { groupId: group.id, proxyId: proxy.id }
+  step.value = 2
+  await handleGenerateUrl()
+}
+
 const goBackToBasicInfo = () => {
+  teamPreset.value = null
   step.value = 1
   oauth.resetState()
   openaiOAuth.resetState()
@@ -6446,7 +6486,7 @@ const goBackToBasicInfo = () => {
 
 const handleGenerateUrl = async () => {
   if (form.platform === 'openai') {
-    await openaiOAuth.generateAuthUrl(form.proxy_id)
+    await openaiOAuth.generateAuthUrl(teamPreset.value?.proxyId ?? form.proxy_id)
   } else if (form.platform === 'gemini') {
     await geminiOAuth.generateAuthUrl(
       form.proxy_id,
@@ -6844,6 +6884,8 @@ const handleOpenAIExchange = async (authCode: string) => {
   const oauthClient = openaiOAuth
   if (!authCode.trim() || !oauthClient.sessionId.value) return
 
+  const preset = teamPreset.value
+  const proxyId = preset?.proxyId ?? form.proxy_id
   oauthClient.loading.value = true
   oauthClient.error.value = ''
 
@@ -6859,13 +6901,23 @@ const handleOpenAIExchange = async (authCode: string) => {
       authCode.trim(),
       oauthClient.sessionId.value,
       stateToUse,
-      form.proxy_id
+      proxyId
     )
-    if (!tokenInfo) return
+    if (!tokenInfo || preset !== teamPreset.value) return
+    const email = tokenInfo.email?.trim() ?? ''
+    if (preset && (!email || tokenInfo.plan_type !== 'team')) {
+      goBackToBasicInfo()
+      appStore.showError(t('admin.accounts.openai.teamRequired'))
+      return
+    }
 
     const credentials = oauthClient.buildCredentials(tokenInfo)
     const oauthExtra = oauthClient.buildExtraInfo(tokenInfo) as Record<string, unknown> | undefined
-    const extra = buildOpenAIExtra(oauthExtra)
+    const extra = buildOpenAIExtra(oauthExtra) ?? {}
+    if (preset) {
+      extra.codex_cli_only = true
+      extra.codex_fingerprint_mode = 'full'
+    }
     const shouldCreateOpenAI = form.platform === 'openai'
 
     // Add model mapping for OpenAI OAuth accounts（透传模式下不应用）
@@ -6889,18 +6941,18 @@ const handleOpenAIExchange = async (authCode: string) => {
 
     if (shouldCreateOpenAI) {
       await adminAPI.accounts.create({
-        name: form.name,
+        name: preset ? email : form.name,
         notes: form.notes,
         platform: 'openai',
         type: 'oauth',
         credentials,
         extra: withUpstreamRequestIdHeader(extra),
-        proxy_id: form.proxy_id,
-        concurrency: form.concurrency,
+        proxy_id: proxyId,
+        concurrency: preset ? 4 : form.concurrency,
         load_factor: form.load_factor ?? undefined,
         priority: form.priority,
         rate_multiplier: form.rate_multiplier,
-        group_ids: form.group_ids,
+        group_ids: preset ? [preset.groupId] : form.group_ids,
         expires_at: form.expires_at,
         auto_pause_on_expired: autoPauseOnExpired.value
       })

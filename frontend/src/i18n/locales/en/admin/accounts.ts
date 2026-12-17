@@ -728,6 +728,13 @@ export default {
         planTypeDesc:
           "Manually correct this account's ChatGPT plan tier (Plus / Pro / Free). Note: a token refresh near expiry or a 429 rate-limit response will auto-overwrite this with the real tier.",
         planTypeClear: 'Clear (auto-detect)',
+        teamQuickAuth: 'Team quick setup',
+        teamDefaults: 'Email as name, group 1, concurrency 4, official Codex only, full convergence',
+        teamInstructions: 'Sign in to OpenAI, choose the Team workspace, then paste the callback URL to finish.',
+        teamLogin: 'Sign in to OpenAI',
+        teamGroupRequired: 'Enable the OpenAI group named 1 first.',
+        teamProxyRequired: 'Select an active proxy below first.',
+        teamRequired: 'Missing email or Team workspace. Authorize again and select Team.',
         codexCLIOnly: 'Codex official clients only',
         codexCLIOnlyDesc:
           'Only applies to OpenAI OAuth. When enabled, only Codex official client families are allowed; when disabled, the gateway bypasses this restriction and keeps existing behavior.',

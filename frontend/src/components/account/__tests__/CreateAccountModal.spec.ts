@@ -9,6 +9,8 @@ import {
 
 const {
   createAccountMock,
+  generateUrlMock,
+  exchangeMock,
   probeUpstreamBillingMock,
   previewUpstreamGroup,
   syncUpstreamModelsMock,
@@ -18,6 +20,8 @@ const {
   authIsSimpleMode,
 } = vi.hoisted(() => ({
   createAccountMock: vi.fn(),
+  generateUrlMock: vi.fn(),
+  exchangeMock: vi.fn(),
   probeUpstreamBillingMock: vi.fn(),
   previewUpstreamGroup: vi.fn(),
   syncUpstreamModelsMock: vi.fn(),
@@ -47,6 +51,8 @@ vi.mock('@/api/admin', () => ({
   adminAPI: {
     accounts: {
       create: createAccountMock,
+      generateAuthUrl: generateUrlMock,
+      exchangeCode: exchangeMock,
       probeUpstreamBilling: probeUpstreamBillingMock,
       previewUpstreamGroup,
       syncUpstreamModels: syncUpstreamModelsMock,
@@ -96,7 +102,8 @@ const OAuthAuthorizationFlowStub = defineComponent({
     showCodexPatOption: Boolean,
     initialInputMethod: String,
   },
-  data: () => ({ inputMethod: 'manual' }),
+  data: () => ({ inputMethod: 'manual', authCode: '' }),
+  methods: { reset() { this.authCode = '' } },
   emits: ['import-codex-session', 'import-codex-pat', 'validate-refresh-token'],
   template: `
     <div>
@@ -1316,5 +1323,32 @@ describe('CreateAccountModal OpenAI ignore default service_tier downgrade', () =
     expect(createAccountMock.mock.calls[0]?.[0]?.extra).not.toHaveProperty(
       'openai_ignore_default_service_tier_downgrade'
     )
+  })
+})
+
+describe('OpenAI Team quick setup', () => {
+  it.each(['team', 'plus'])('checks the %s workspace before saving', async (plan) => {
+    createAccountMock.mockClear()
+    generateUrlMock.mockResolvedValue({ auth_url: 'https://auth.openai.com/?state=test', session_id: 'session' })
+    exchangeMock.mockResolvedValue({ email: 'user@example.org', plan_type: plan, refresh_token: 'test' })
+    const wrapper = mountModal([{ id: 2, name: '1', platform: 'openai', status: 'active' }])
+    await wrapper.setProps({ proxies: [{ id: 8, status: 'active' } as any] })
+    await selectButtonByText(wrapper, 'OpenAI')
+    await wrapper.get('[data-testid="team-quick-auth"]').trigger('click')
+    await flushPromises()
+    expect(generateUrlMock).toHaveBeenCalledWith('/admin/openai/generate-auth-url', { proxy_id: 8 })
+    await wrapper.getComponent(OAuthAuthorizationFlowStub).setData({ authCode: 'test-code' })
+    await selectButtonByText(wrapper, 'admin.accounts.oauth.completeAuth')
+    await flushPromises()
+    expect(exchangeMock).toHaveBeenCalledWith('/admin/openai/exchange-code', expect.objectContaining({ proxy_id: 8 }))
+    if (plan === 'team') {
+      expect(createAccountMock).toHaveBeenCalledWith(expect.objectContaining({
+        name: 'user@example.org', group_ids: [2], concurrency: 4, proxy_id: 8,
+        extra: expect.objectContaining({ codex_cli_only: true, codex_fingerprint_mode: 'full' }),
+      }))
+    } else {
+      expect(createAccountMock).not.toHaveBeenCalled()
+    }
+    wrapper.unmount()
   })
 })
