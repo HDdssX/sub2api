@@ -3,11 +3,16 @@ package service
 import (
 	"crypto/sha256"
 	"fmt"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
+
+func isClaudeAnthropicModel(model string) bool {
+	return strings.Contains(strings.ToLower(strings.TrimSpace(model)), "claude")
+}
 
 // withChatCompletionsMetadataUserID carries the client's top-level
 // metadata.user_id of a Chat Completions request into the Anthropic body
