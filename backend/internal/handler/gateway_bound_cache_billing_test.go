@@ -93,7 +93,7 @@ func TestGatewayMessagesForceCacheBillingFollowsServingAccount(t *testing.T) {
 				boundID: respond(tt.boundStatus, nil),
 				otherID: respond(tt.otherStatus, func() { bound.Schedulable = true }),
 			}}
-			usageRepo := &compositePoolUsageLogRepo{}
+			usageRepo := &gatewayUsageRecorder{}
 			cfg := &config.Config{RunMode: config.RunModeSimple}
 			snapshot := service.NewSchedulerSnapshotService(&fakeSchedulerCache{accounts: []*service.Account{bound, other}}, nil, nil, nil, nil)
 			gw := service.NewGatewayService(

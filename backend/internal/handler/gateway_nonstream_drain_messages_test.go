@@ -26,6 +26,25 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 )
 
+type gatewayUsageRecorder struct {
+	service.UsageLogRepository
+	mu   sync.Mutex
+	logs []*service.UsageLog
+}
+
+func (r *gatewayUsageRecorder) CreateBestEffort(_ context.Context, log *service.UsageLog) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.logs = append(r.logs, log)
+	return nil
+}
+
+func (r *gatewayUsageRecorder) snapshot() []*service.UsageLog {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]*service.UsageLog(nil), r.logs...)
+}
+
 // releaseCountingConcurrencyCache 统计用户/账号名额的释放次数。
 type releaseCountingConcurrencyCache struct {
 	fakeConcurrencyCache
@@ -83,7 +102,7 @@ func (u *blockingMessagesUpstream) DoWithTLS(req *http.Request, _ string, _ int6
 type drainMessagesHarness struct {
 	handler     *GatewayHandler
 	upstream    *blockingMessagesUpstream
-	usageRepo   *compositePoolUsageLogRepo
+	usageRepo   *gatewayUsageRecorder
 	concurrency *releaseCountingConcurrencyCache
 	apiKey      *service.APIKey
 	logs        *observer.ObservedLogs
@@ -91,6 +110,7 @@ type drainMessagesHarness struct {
 }
 
 type drainHarnessOptions struct {
+	account        *service.Account
 	timeoutSeconds int
 	passthrough    bool // true：账号开 anthropic_passthrough；false：走 gateway_forward 的常规非流式路径
 	failStatus     int  // >0：上游放行后返回该错误状态码
@@ -120,12 +140,15 @@ func newDrainMessagesHarnessWith(t *testing.T, opts drainHarnessOptions) *drainM
 		Extra:         extra,
 		AccountGroups: []service.AccountGroup{{AccountID: 9701, GroupID: groupID}},
 	}
+	if opts.account != nil {
+		account = opts.account
+	}
 	cfg := &config.Config{RunMode: config.RunModeSimple}
 	cfg.Security = config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{Enabled: false}}
 	cfg.Gateway.NonStreamClientDisconnectTimeout = opts.timeoutSeconds
 
 	upstream := &blockingMessagesUpstream{failStatus: opts.failStatus, received: make(chan struct{}), release: make(chan struct{})}
-	usageRepo := &compositePoolUsageLogRepo{}
+	usageRepo := &gatewayUsageRecorder{}
 	concurrency := &releaseCountingConcurrencyCache{}
 	concurrencyService := service.NewConcurrencyService(concurrency)
 	snapshot := service.NewSchedulerSnapshotService(&fakeSchedulerCache{accounts: []*service.Account{account}}, nil, nil, nil, nil)

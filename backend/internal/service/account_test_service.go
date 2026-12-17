@@ -1013,7 +1013,9 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 		proxyURL = account.Proxy.URL()
 	}
 
-	req = markOpenAIHTTPRelay(req, account, true)
+	if !officialAPIKey {
+		req = markOpenAIHTTPRelay(req, account, true)
+	}
 	resp, err := s.doOpenAIAccountTestUpstream(req, proxyURL, account, true)
 	if err != nil {
 		return s.sendErrorAndEnd(c, fmt.Sprintf("Request failed: %s", err.Error()))
