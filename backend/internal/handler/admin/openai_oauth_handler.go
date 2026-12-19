@@ -166,6 +166,37 @@ func (h *OpenAIOAuthHandler) ExchangeCode(c *gin.Context) {
 	response.Success(c, tokenInfo)
 }
 
+// OpenAITeamAutoLoginRequest represents email/password/2FA login input.
+type OpenAITeamAutoLoginRequest struct {
+	Email    string `json:"email" binding:"required"`
+	Password string `json:"password" binding:"required"`
+	TOTP     string `json:"totp" binding:"required"`
+	ProxyID  *int64 `json:"proxy_id"`
+}
+
+// TeamAutoLogin logs in via browser, selects Team workspace and returns token info.
+// POST /api/v1/admin/openai/team-auto-login
+func (h *OpenAIOAuthHandler) TeamAutoLogin(c *gin.Context) {
+	var req OpenAITeamAutoLoginRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid request: "+err.Error())
+		return
+	}
+
+	tokenInfo, err := h.openaiOAuthService.TeamAutoLogin(c.Request.Context(), &service.OpenAITeamAutoLoginInput{
+		Email:    req.Email,
+		Password: req.Password,
+		TOTP:     req.TOTP,
+		ProxyID:  req.ProxyID,
+	})
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+
+	response.Success(c, tokenInfo)
+}
+
 // OpenAIRefreshTokenRequest represents the request for refreshing OpenAI token
 type OpenAIRefreshTokenRequest struct {
 	RefreshToken string `json:"refresh_token"`

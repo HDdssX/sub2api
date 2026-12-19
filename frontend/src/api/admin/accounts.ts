@@ -310,6 +310,51 @@ export async function testAccount(id: number): Promise<{
   return data
 }
 
+export interface DubiasTestResult {
+  requested_model: string
+  decision: string
+  prediction: string
+  prediction_name: string
+  family_prediction: string
+  family_prediction_name: string
+  probability?: number
+  probability_status: string
+  used_outputs: number
+  results: Array<{
+    model: string
+    display_name: string
+    family: string
+    family_name: string
+    score: number
+    probability?: number
+  }>
+  evidence: {
+    insufficient: boolean
+    label: string
+    reason: string
+    method: string
+  }
+  samples: Array<{
+    index: number
+    state: string
+    count: number
+    expected_count: number
+    error?: string
+  }>
+}
+
+/**
+ * Run a Dubias model fingerprint test against an account.
+ */
+export async function dubiasTest(id: number, modelId: string): Promise<DubiasTestResult> {
+  const { data } = await apiClient.post<DubiasTestResult>(
+    `/admin/accounts/${id}/dubias-test`,
+    { model_id: modelId },
+    { timeout: 180000 }
+  )
+  return data
+}
+
 /**
  * Refresh account credentials
  * @param id - Account ID
@@ -482,6 +527,23 @@ export async function exchangeCode(
   exchangeData: { session_id: string; code: string; state?: string; proxy_id?: number }
 ): Promise<Record<string, unknown>> {
   const { data } = await apiClient.post<Record<string, unknown>>(endpoint, exchangeData)
+  return data
+}
+
+/**
+ * Run the OpenAI Team automatic login (email/password/2FA) in the backend.
+ */
+export async function teamAutoLogin(payload: {
+  email: string
+  password: string
+  totp: string
+  proxy_id: number
+}): Promise<Record<string, unknown>> {
+  const { data } = await apiClient.post<Record<string, unknown>>(
+    '/admin/openai/team-auto-login',
+    payload,
+    { timeout: 180000 }
+  )
   return data
 }
 
@@ -1165,6 +1227,7 @@ export const accountsAPI = {
   delete: deleteAccount,
   toggleStatus,
   testAccount,
+  dubiasTest,
   refreshCredentials,
   applyOAuthCredentials,
   getStats,
@@ -1184,6 +1247,7 @@ export const accountsAPI = {
   syncUpstreamModelsPreview,
   generateAuthUrl,
   exchangeCode,
+  teamAutoLogin,
   refreshOpenAIToken,
   batchCreate,
   batchUpdateCredentials,

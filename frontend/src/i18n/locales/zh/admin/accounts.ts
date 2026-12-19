@@ -858,6 +858,16 @@ export default {
         teamGroupRequired: '请先启用名为 1 的 OpenAI 分组。',
         teamProxyRequired: '请先在下方选择可用的代理。',
         teamRequired: '未获取到邮箱或 Team 工作区，请重新授权并选择 Team。',
+        teamAutoAuth: '自动登录',
+        teamAutoAuthLoading: '登录中...',
+        teamAutoAuthLoadingProgress: '登录中... ({current}/{total})',
+        teamAutoAuthPlaceholder: '邮箱----密码----2fa（每行一个，可多个账号串行登录）',
+        teamAutoAuthHint: '每行一个账号，自动登录流程使用 IP 管理中的所选代理串行登录，选择 Team 工作区并按上述默认配置添加账号。',
+        teamAutoAuthInvalid: '请输入 邮箱----密码----2fa 格式的账号信息。',
+        teamAutoAuthInvalidLine: '第 {line} 行格式错误，请输入 邮箱----密码----2fa。',
+        teamAutoAuthBatchSuccess: '成功添加 {count} 个账号',
+        teamAutoAuthBatchPartial: '成功添加 {success} 个账号，{failed} 个失败',
+        teamAutoAuthFailed: 'OpenAI 自动登录失败',
         codexCLIOnly: '仅允许 Codex 官方客户端',
         codexCLIOnlyDesc: '仅对 OpenAI OAuth 生效。开启后仅允许 Codex 官方客户端家族访问；关闭后完全绕过并保持原逻辑。',
         codexCLIOnlyAppServer: '允许 Codex app-server 客户端',
@@ -1446,7 +1456,14 @@ export default {
           failedToValidateRT: '验证 Refresh Token 失败',
           errors: {
             OPENAI_OAUTH_PROXY_REQUIRED:
-              '未设置代理，当前服务器无法直连 OpenAI，导致 OpenAI OAuth 请求失败。请先选择可访问 OpenAI 的代理后重试；如果授权码已失效，请重新生成授权链接。'
+              '未设置代理，当前服务器无法直连 OpenAI，导致 OpenAI OAuth 请求失败。请先选择可访问 OpenAI 的代理后重试；如果授权码已失效，请重新生成授权链接。',
+            OPENAI_TEAM_AUTO_LOGIN_INVALID_INPUT: '请输入 邮箱----密码----2fa 格式的账号信息。',
+            OPENAI_TEAM_AUTO_LOGIN_PROXY_REQUIRED: '请先选择可用的代理。',
+            OPENAI_TEAM_AUTO_LOGIN_PROXY_NOT_FOUND: '所选代理不存在。',
+            OPENAI_TEAM_AUTO_LOGIN_PROXY_UNAVAILABLE: '所选代理不可用。',
+            OPENAI_TEAM_AUTO_LOGIN_FAILED: 'OpenAI 自动登录失败：{detail}',
+            OPENAI_TEAM_AUTO_LOGIN_EMAIL_MISMATCH: '登录返回的账号邮箱与输入不一致。',
+            OPENAI_TEAM_WORKSPACE_REQUIRED: '该账号没有可用的 Team 工作区。'
           },
           // Refresh Token auth
           refreshTokenAuth: '手动输入 RT',
@@ -1784,6 +1801,26 @@ export default {
       reAuthorizedSuccess: '账号重新授权成功',
       // Test Modal
       testAccountConnection: '测试账号连接',
+      dubiasTest: {
+        menuLabel: 'Dubias 测试',
+        title: 'Dubias 模型测试',
+        description: '向该账号的模型发送 Dubias 模型指纹测试内容，并将回复与参考库比对，返回评判出的模型名称。',
+        verdict: '评判的模型名称',
+        candidates: '候选模型',
+        meta: '请求模型：{requested} · 有效样本：{used} · 判定：{decision}',
+        start: '开始测试',
+        running: '正在发送 Dubias 测试内容并分析模型指纹...',
+        runningBtn: '测试中...',
+        failed: 'Dubias 模型测试失败',
+        errors: {
+          DUBIAS_TEST_ACCOUNT_NOT_FOUND: '账号不存在。',
+          DUBIAS_TEST_UNSUPPORTED_PLATFORM: 'Dubias 模型测试当前仅支持 OpenAI 账号。',
+          DUBIAS_TEST_UNAVAILABLE: '账号测试服务不可用。',
+          DUBIAS_TEST_UPSTREAM_FAILED: '向模型发送测试内容失败，请检查账号状态或代理。',
+          DUBIAS_TEST_DATA_LOAD_FAILED: '加载 Dubias 参考数据失败，请检查服务器网络。',
+          DUBIAS_TEST_ANALYZE_FAILED: 'Dubias 评分失败。'
+        }
+      },
       errorPrefix: '错误：{message}',
       imagePreviewAlt: '测试图片 {index}',
       imageLightboxAlt: '图片预览',

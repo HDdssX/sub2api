@@ -1329,6 +1329,35 @@ func (h *AccountHandler) Test(c *gin.Context) {
 	}
 }
 
+// DubiasTestRequest is the request body for Dubias model fingerprint testing.
+type DubiasTestRequest struct {
+	ModelID string `json:"model_id"`
+}
+
+// DubiasTest sends Dubias challenges to the account's model and returns the
+// identified model name.
+// POST /api/v1/admin/accounts/:id/dubias-test
+func (h *AccountHandler) DubiasTest(c *gin.Context) {
+	accountID, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil {
+		response.BadRequest(c, "Invalid account ID")
+		return
+	}
+	if h.accountTestService == nil {
+		response.Error(c, http.StatusServiceUnavailable, "Account test service unavailable")
+		return
+	}
+	var req DubiasTestRequest
+	_ = c.ShouldBindJSON(&req)
+
+	result, err := h.accountTestService.DubiasTest(c.Request.Context(), accountID, req.ModelID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, result)
+}
+
 // RecoverState handles unified recovery of recoverable account runtime state.
 // POST /api/v1/admin/accounts/:id/recover-state
 func (h *AccountHandler) RecoverState(c *gin.Context) {

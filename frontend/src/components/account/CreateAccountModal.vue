@@ -467,11 +467,42 @@
           </button>
 
         </div>
-        <div v-if="isOAuthFlow" class="mt-3 flex flex-wrap items-center gap-3">
-          <button type="button" class="btn btn-secondary" data-testid="team-quick-auth" @click="startTeamAuth">
-            {{ t('admin.accounts.openai.teamQuickAuth') }}
-          </button>
-          <span class="text-xs text-gray-500">{{ t('admin.accounts.openai.teamDefaults') }}</span>
+        <div v-if="isOAuthFlow" class="mt-3 space-y-2">
+          <div class="flex flex-wrap items-center gap-3">
+            <button type="button" class="btn btn-secondary" data-testid="team-quick-auth" @click="startTeamAuth">
+              {{ t('admin.accounts.openai.teamQuickAuth') }}
+            </button>
+            <span class="text-xs text-gray-500">{{ t('admin.accounts.openai.teamDefaults') }}</span>
+          </div>
+          <div class="flex flex-col gap-2 sm:flex-row">
+            <textarea
+              v-model="teamAutoAuthInput"
+              rows="3"
+              class="input flex-1 resize-y font-mono"
+              autocomplete="off"
+              spellcheck="false"
+              :placeholder="t('admin.accounts.openai.teamAutoAuthPlaceholder')"
+              data-testid="team-auto-auth-input"
+              :disabled="teamAutoAuthLoading"
+              @keydown.ctrl.enter.prevent="startTeamAutoAuth"
+            />
+            <button
+              type="button"
+              class="btn btn-primary shrink-0 self-start"
+              :disabled="teamAutoAuthLoading"
+              data-testid="team-auto-auth"
+              @click="startTeamAutoAuth"
+            >
+              {{
+                teamAutoAuthLoading
+                  ? teamAutoAuthProgress
+                    ? t('admin.accounts.openai.teamAutoAuthLoadingProgress', teamAutoAuthProgress)
+                    : t('admin.accounts.openai.teamAutoAuthLoading')
+                  : t('admin.accounts.openai.teamAutoAuth')
+              }}
+            </button>
+          </div>
+          <p class="input-hint">{{ t('admin.accounts.openai.teamAutoAuthHint') }}</p>
         </div>
       </div>
 
@@ -4256,7 +4287,8 @@ import {
   type AddMethod,
   type AuthInputMethod
 } from '@/composables/useAccountOAuth'
-import { useOpenAIOAuth } from '@/composables/useOpenAIOAuth'
+import { useOpenAIOAuth, type OpenAITokenInfo } from '@/composables/useOpenAIOAuth'
+import { extractI18nErrorMessage } from '@/utils/apiError'
 import { useGeminiOAuth } from '@/composables/useGeminiOAuth'
 import { useAntigravityOAuth } from '@/composables/useAntigravityOAuth'
 import { useGrokOAuth } from '@/composables/useGrokOAuth'
@@ -4455,6 +4487,9 @@ interface Props {
 
 const props = defineProps<Props>()
 const teamPreset = ref<{ groupId: number; proxyId: number } | null>(null)
+const teamAutoAuthInput = ref('')
+const teamAutoAuthLoading = ref(false)
+const teamAutoAuthProgress = ref<{ current: number; total: number } | null>(null)
 const emit = defineEmits<{
   close: []
   created: []
@@ -5805,6 +5840,9 @@ const submitCreateAccount = async (payload: CreateAccountRequest) => {
 // Methods
 const resetForm = () => {
   teamPreset.value = null
+  teamAutoAuthInput.value = ''
+  teamAutoAuthLoading.value = false
+  teamAutoAuthProgress.value = null
   step.value = 1
   form.name = ''
   form.notes = ''
@@ -6452,13 +6490,13 @@ const handleSubmit = async () => {
   })
 }
 
-const startTeamAuth = async () => {
+const resolveTeamPreset = (): { groupId: number; proxyId: number } | null => {
   const group = props.groups.find(
     g => g.platform === 'openai' && g.status === 'active' && g.name === '1'
   )
   if (!group) {
     appStore.showError(t('admin.accounts.openai.teamGroupRequired'))
-    return
+    return null
   }
   const active = props.proxies.filter(p => p.status === 'active')
   const proxy = form.proxy_id == null && active.length === 1
@@ -6466,11 +6504,121 @@ const startTeamAuth = async () => {
     : active.find(p => p.id === form.proxy_id)
   if (!proxy) {
     appStore.showError(t('admin.accounts.openai.teamProxyRequired'))
-    return
+    return null
   }
-  teamPreset.value = { groupId: group.id, proxyId: proxy.id }
+  return { groupId: group.id, proxyId: proxy.id }
+}
+
+interface TeamAutoAuthEntry {
+  raw: string
+  email: string
+  password: string
+  totp: string
+}
+
+const parseTeamAutoAuthLines = (raw: string): { entries: TeamAutoAuthEntry[]; invalidLine: number } => {
+  const lines = raw.split(/\r?\n/)
+  const entries: TeamAutoAuthEntry[] = []
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim()
+    if (!line) continue
+    const parts = line.split('----')
+    if (parts.length !== 3) return { entries: [], invalidLine: i + 1 }
+    const email = parts[0].trim()
+    const password = parts[1].trim()
+    const totp = parts[2].trim()
+    if (!email || !password || !totp) return { entries: [], invalidLine: i + 1 }
+    entries.push({ raw: line, email, password, totp })
+  }
+  return { entries, invalidLine: 0 }
+}
+
+const startTeamAuth = async () => {
+  const preset = resolveTeamPreset()
+  if (!preset) return
+  teamPreset.value = preset
   step.value = 2
   await handleGenerateUrl()
+}
+
+const startTeamAutoAuth = async () => {
+  if (teamAutoAuthLoading.value) return
+  const { entries, invalidLine } = parseTeamAutoAuthLines(teamAutoAuthInput.value)
+  if (entries.length === 0) {
+    appStore.showError(
+      invalidLine > 0
+        ? t('admin.accounts.openai.teamAutoAuthInvalidLine', { line: invalidLine })
+        : t('admin.accounts.openai.teamAutoAuthInvalid')
+    )
+    return
+  }
+  const preset = resolveTeamPreset()
+  if (!preset) return
+
+  teamAutoAuthLoading.value = true
+  teamAutoAuthProgress.value = { current: 0, total: entries.length }
+  openaiOAuth.error.value = ''
+  const failures: Array<{ raw: string; email: string; message: string }> = []
+  let createdCount = 0
+  try {
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i]
+      teamAutoAuthProgress.value = { current: i + 1, total: entries.length }
+      try {
+        const tokenInfo = (await adminAPI.accounts.teamAutoLogin({
+          email: entry.email,
+          password: entry.password,
+          totp: entry.totp,
+          proxy_id: preset.proxyId
+        })) as unknown as OpenAITokenInfo
+        const email = tokenInfo.email?.trim() ?? ''
+        if (!email || tokenInfo.plan_type !== 'team') {
+          failures.push({ raw: entry.raw, email: entry.email, message: t('admin.accounts.openai.teamRequired') })
+          continue
+        }
+        const created = await createOpenAIOAuthAccount(tokenInfo, preset, false)
+        if (!created) {
+          failures.push({
+            raw: entry.raw,
+            email: entry.email,
+            message: t('admin.accounts.openai.teamAutoAuthFailed')
+          })
+          continue
+        }
+        createdCount++
+      } catch (error: any) {
+        const message = extractI18nErrorMessage(
+          error,
+          t,
+          'admin.accounts.oauth.openai.errors',
+          t('admin.accounts.openai.teamAutoAuthFailed')
+        )
+        failures.push({ raw: entry.raw, email: entry.email, message })
+      }
+    }
+
+    if (createdCount > 0) emit('created')
+    if (failures.length === 0) {
+      appStore.showSuccess(t('admin.accounts.openai.teamAutoAuthBatchSuccess', { count: createdCount }))
+      handleClose()
+      return
+    }
+    const detail = failures.map(f => `${f.email}: ${f.message}`).join('\n')
+    teamAutoAuthInput.value = failures.map(f => f.raw).join('\n')
+    openaiOAuth.error.value = detail
+    if (createdCount > 0) {
+      appStore.showWarning(
+        t('admin.accounts.openai.teamAutoAuthBatchPartial', {
+          success: createdCount,
+          failed: failures.length
+        })
+      )
+    }
+    appStore.showError(detail)
+  } finally {
+    teamAutoAuthLoading.value = false
+    teamAutoAuthProgress.value = null
+  }
 }
 
 const goBackToBasicInfo = () => {
@@ -6879,6 +7027,66 @@ const handleGrokAuthorizePassword = async (emailPasswordInput: string) => {
   }
 }
 
+const createOpenAIOAuthAccount = async (
+  tokenInfo: OpenAITokenInfo,
+  preset: { groupId: number; proxyId: number } | null,
+  showSuccessToast = true
+): Promise<boolean> => {
+  const oauthClient = openaiOAuth
+  const proxyId = preset?.proxyId ?? form.proxy_id
+  const email = tokenInfo.email?.trim() ?? ''
+  const credentials = oauthClient.buildCredentials(tokenInfo)
+  const oauthExtra = oauthClient.buildExtraInfo(tokenInfo) as Record<string, unknown> | undefined
+  const extra = buildOpenAIExtra(oauthExtra) ?? {}
+  if (preset) {
+    extra.codex_cli_only = true
+    extra.codex_fingerprint_mode = 'full'
+  }
+  const shouldCreateOpenAI = form.platform === 'openai'
+
+  // Add model mapping for OpenAI OAuth accounts（透传模式下不应用）
+  if (shouldCreateOpenAI && !isOpenAIModelRestrictionDisabled.value) {
+    const modelMapping = buildModelMappingObject(modelRestrictionMode.value, allowedModels.value, modelMappings.value)
+    if (modelMapping) {
+      credentials.model_mapping = modelMapping
+    }
+  }
+  if (shouldCreateOpenAI) {
+    const compactModelMapping = buildOpenAICompactModelMapping()
+    if (compactModelMapping) {
+      credentials.compact_model_mapping = compactModelMapping
+    }
+  }
+
+  // 应用临时不可调度配置
+  if (!applyTempUnschedConfig(credentials)) {
+    return false
+  }
+
+  if (shouldCreateOpenAI) {
+    await adminAPI.accounts.create({
+      name: preset ? email : form.name,
+      notes: form.notes,
+      platform: 'openai',
+      type: 'oauth',
+      credentials,
+      extra: withUpstreamRequestIdHeader(extra),
+      proxy_id: proxyId,
+      concurrency: preset ? 4 : form.concurrency,
+      load_factor: form.load_factor ?? undefined,
+      priority: form.priority,
+      rate_multiplier: form.rate_multiplier,
+      group_ids: preset ? [preset.groupId] : form.group_ids,
+      expires_at: form.expires_at,
+      auto_pause_on_expired: autoPauseOnExpired.value
+    })
+    if (showSuccessToast) {
+      appStore.showSuccess(t('admin.accounts.accountCreated'))
+    }
+  }
+  return true
+}
+
 // OpenAI OAuth 授权码兑换
 const handleOpenAIExchange = async (authCode: string) => {
   const oauthClient = openaiOAuth
@@ -6911,53 +7119,8 @@ const handleOpenAIExchange = async (authCode: string) => {
       return
     }
 
-    const credentials = oauthClient.buildCredentials(tokenInfo)
-    const oauthExtra = oauthClient.buildExtraInfo(tokenInfo) as Record<string, unknown> | undefined
-    const extra = buildOpenAIExtra(oauthExtra) ?? {}
-    if (preset) {
-      extra.codex_cli_only = true
-      extra.codex_fingerprint_mode = 'full'
-    }
-    const shouldCreateOpenAI = form.platform === 'openai'
-
-    // Add model mapping for OpenAI OAuth accounts（透传模式下不应用）
-    if (shouldCreateOpenAI && !isOpenAIModelRestrictionDisabled.value) {
-      const modelMapping = buildModelMappingObject(modelRestrictionMode.value, allowedModels.value, modelMappings.value)
-      if (modelMapping) {
-        credentials.model_mapping = modelMapping
-      }
-    }
-    if (shouldCreateOpenAI) {
-      const compactModelMapping = buildOpenAICompactModelMapping()
-      if (compactModelMapping) {
-        credentials.compact_model_mapping = compactModelMapping
-      }
-    }
-
-    // 应用临时不可调度配置
-    if (!applyTempUnschedConfig(credentials)) {
-      return
-    }
-
-    if (shouldCreateOpenAI) {
-      await adminAPI.accounts.create({
-        name: preset ? email : form.name,
-        notes: form.notes,
-        platform: 'openai',
-        type: 'oauth',
-        credentials,
-        extra: withUpstreamRequestIdHeader(extra),
-        proxy_id: proxyId,
-        concurrency: preset ? 4 : form.concurrency,
-        load_factor: form.load_factor ?? undefined,
-        priority: form.priority,
-        rate_multiplier: form.rate_multiplier,
-        group_ids: preset ? [preset.groupId] : form.group_ids,
-        expires_at: form.expires_at,
-        auto_pause_on_expired: autoPauseOnExpired.value
-      })
-      appStore.showSuccess(t('admin.accounts.accountCreated'))
-    }
+    const created = await createOpenAIOAuthAccount(tokenInfo, preset)
+    if (!created) return
 
     emit('created')
     handleClose()

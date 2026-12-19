@@ -735,6 +735,16 @@ export default {
         teamGroupRequired: 'Enable the OpenAI group named 1 first.',
         teamProxyRequired: 'Select an active proxy below first.',
         teamRequired: 'Missing email or Team workspace. Authorize again and select Team.',
+        teamAutoAuth: 'Auto login',
+        teamAutoAuthLoading: 'Logging in...',
+        teamAutoAuthLoadingProgress: 'Logging in... ({current}/{total})',
+        teamAutoAuthPlaceholder: 'email----password----2fa (one per line, multiple accounts login serially)',
+        teamAutoAuthHint: 'One account per line. Accounts log in serially using the selected proxy from IP management, choose the Team workspace, and are added with the defaults above.',
+        teamAutoAuthInvalid: 'Enter account details as email----password----2fa.',
+        teamAutoAuthInvalidLine: 'Line {line} is invalid. Enter account details as email----password----2fa.',
+        teamAutoAuthBatchSuccess: 'Successfully added {count} account(s)',
+        teamAutoAuthBatchPartial: 'Added {success} account(s), {failed} failed',
+        teamAutoAuthFailed: 'OpenAI auto login failed',
         codexCLIOnly: 'Codex official clients only',
         codexCLIOnlyDesc:
           'Only applies to OpenAI OAuth. When enabled, only Codex official client families are allowed; when disabled, the gateway bypasses this restriction and keeps existing behavior.',
@@ -1338,7 +1348,14 @@ export default {
           failedToValidateRT: 'Failed to validate refresh token',
           errors: {
             OPENAI_OAUTH_PROXY_REQUIRED:
-              'No proxy is configured and this server could not reach OpenAI directly, so the OpenAI OAuth request failed. Select a proxy that can access OpenAI and retry; if the authorization code has expired, regenerate the authorization URL.'
+              'No proxy is configured and this server could not reach OpenAI directly, so the OpenAI OAuth request failed. Select a proxy that can access OpenAI and retry; if the authorization code has expired, regenerate the authorization URL.',
+            OPENAI_TEAM_AUTO_LOGIN_INVALID_INPUT: 'Enter account details as email----password----2fa.',
+            OPENAI_TEAM_AUTO_LOGIN_PROXY_REQUIRED: 'Select an active proxy first.',
+            OPENAI_TEAM_AUTO_LOGIN_PROXY_NOT_FOUND: 'The selected proxy no longer exists.',
+            OPENAI_TEAM_AUTO_LOGIN_PROXY_UNAVAILABLE: 'The selected proxy is not available.',
+            OPENAI_TEAM_AUTO_LOGIN_FAILED: 'OpenAI auto login failed: {detail}',
+            OPENAI_TEAM_AUTO_LOGIN_EMAIL_MISMATCH: 'The signed-in account email does not match the entered email.',
+            OPENAI_TEAM_WORKSPACE_REQUIRED: 'This account has no available Team workspace.'
           },
           // Refresh Token auth
           refreshTokenAuth: 'Manual RT Input',
@@ -1682,6 +1699,26 @@ export default {
       reAuthorizedSuccess: 'Account re-authorized successfully',
       // Test Modal
       testAccountConnection: 'Test Account Connection',
+      dubiasTest: {
+        menuLabel: 'Dubias Test',
+        title: 'Dubias Model Test',
+        description: 'Sends Dubias model-fingerprint challenges to this account\'s model and returns the identified model name.',
+        verdict: 'Identified model',
+        candidates: 'Candidate models',
+        meta: 'Requested model: {requested} · Valid samples: {used} · Decision: {decision}',
+        start: 'Start Test',
+        running: 'Sending Dubias challenges and analyzing the model fingerprint...',
+        runningBtn: 'Testing...',
+        failed: 'Dubias model test failed',
+        errors: {
+          DUBIAS_TEST_ACCOUNT_NOT_FOUND: 'Account not found.',
+          DUBIAS_TEST_UNSUPPORTED_PLATFORM: 'Dubias model test currently supports OpenAI accounts only.',
+          DUBIAS_TEST_UNAVAILABLE: 'Account test service is unavailable.',
+          DUBIAS_TEST_UPSTREAM_FAILED: 'Failed to send challenges to the model. Check the account or proxy.',
+          DUBIAS_TEST_DATA_LOAD_FAILED: 'Failed to load Dubias reference data. Check server network access.',
+          DUBIAS_TEST_ANALYZE_FAILED: 'Dubias scoring failed.'
+        }
+      },
       errorPrefix: 'Error: {message}',
       imagePreviewAlt: 'Test image {index}',
       imageLightboxAlt: 'Image preview',

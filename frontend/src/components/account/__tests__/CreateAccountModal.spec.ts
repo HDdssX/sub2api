@@ -11,6 +11,7 @@ const {
   createAccountMock,
   generateUrlMock,
   exchangeMock,
+  teamAutoLoginMock,
   probeUpstreamBillingMock,
   previewUpstreamGroup,
   syncUpstreamModelsMock,
@@ -22,6 +23,7 @@ const {
   createAccountMock: vi.fn(),
   generateUrlMock: vi.fn(),
   exchangeMock: vi.fn(),
+  teamAutoLoginMock: vi.fn(),
   probeUpstreamBillingMock: vi.fn(),
   previewUpstreamGroup: vi.fn(),
   syncUpstreamModelsMock: vi.fn(),
@@ -53,6 +55,7 @@ vi.mock('@/api/admin', () => ({
       create: createAccountMock,
       generateAuthUrl: generateUrlMock,
       exchangeCode: exchangeMock,
+      teamAutoLogin: teamAutoLoginMock,
       probeUpstreamBilling: probeUpstreamBillingMock,
       previewUpstreamGroup,
       syncUpstreamModels: syncUpstreamModelsMock,
@@ -1349,6 +1352,88 @@ describe('OpenAI Team quick setup', () => {
     } else {
       expect(createAccountMock).not.toHaveBeenCalled()
     }
+    wrapper.unmount()
+  })
+
+  it('auto logs in with email----password----2fa and creates the preset account', async () => {
+    createAccountMock.mockClear()
+    teamAutoLoginMock.mockClear()
+    teamAutoLoginMock.mockResolvedValue({
+      email: 'user@example.org',
+      plan_type: 'team',
+      refresh_token: 'test-rt',
+    })
+    const wrapper = mountModal([{ id: 2, name: '1', platform: 'openai', status: 'active' }])
+    await wrapper.setProps({ proxies: [{ id: 8, status: 'active' } as any] })
+    await selectButtonByText(wrapper, 'OpenAI')
+    await wrapper.get('[data-testid="team-auto-auth-input"]').setValue('user@example.org----secret-pass----JBSWY3DPEHPK3PXP')
+    await wrapper.get('[data-testid="team-auto-auth"]').trigger('click')
+    await flushPromises()
+
+    expect(teamAutoLoginMock).toHaveBeenCalledWith({
+      email: 'user@example.org',
+      password: 'secret-pass',
+      totp: 'JBSWY3DPEHPK3PXP',
+      proxy_id: 8,
+    })
+    expect(createAccountMock).toHaveBeenCalledWith(expect.objectContaining({
+      name: 'user@example.org',
+      group_ids: [2],
+      concurrency: 4,
+      proxy_id: 8,
+      extra: expect.objectContaining({
+        codex_cli_only: true,
+        codex_fingerprint_mode: 'full',
+      }),
+    }))
+    wrapper.unmount()
+  })
+
+  it('logs in multiple newline-separated accounts serially', async () => {
+    createAccountMock.mockClear()
+    teamAutoLoginMock.mockClear()
+    teamAutoLoginMock
+      .mockResolvedValueOnce({ email: 'first@example.org', plan_type: 'team', refresh_token: 'rt-1' })
+      .mockResolvedValueOnce({ email: 'second@example.org', plan_type: 'team', refresh_token: 'rt-2' })
+    const wrapper = mountModal([{ id: 2, name: '1', platform: 'openai', status: 'active' }])
+    await wrapper.setProps({ proxies: [{ id: 8, status: 'active' } as any] })
+    await selectButtonByText(wrapper, 'OpenAI')
+    await wrapper
+      .get('[data-testid="team-auto-auth-input"]')
+      .setValue('first@example.org----pass-one----JBSWY3DPEHPK3PXP\nsecond@example.org----pass-two----JBSWY3DPEHPK3PXQ')
+    await wrapper.get('[data-testid="team-auto-auth"]').trigger('click')
+    await flushPromises()
+    await flushPromises()
+
+    expect(teamAutoLoginMock).toHaveBeenCalledTimes(2)
+    expect(teamAutoLoginMock.mock.calls[0]?.[0]).toEqual({
+      email: 'first@example.org',
+      password: 'pass-one',
+      totp: 'JBSWY3DPEHPK3PXP',
+      proxy_id: 8,
+    })
+    expect(teamAutoLoginMock.mock.calls[1]?.[0]).toEqual({
+      email: 'second@example.org',
+      password: 'pass-two',
+      totp: 'JBSWY3DPEHPK3PXQ',
+      proxy_id: 8,
+    })
+    expect(createAccountMock).toHaveBeenCalledTimes(2)
+    expect(createAccountMock.mock.calls[0]?.[0]?.name).toBe('first@example.org')
+    expect(createAccountMock.mock.calls[1]?.[0]?.name).toBe('second@example.org')
+    wrapper.unmount()
+  })
+
+  it('does not call the backend for malformed auto login input', async () => {
+    teamAutoLoginMock.mockClear()
+    const wrapper = mountModal([{ id: 2, name: '1', platform: 'openai', status: 'active' }])
+    await wrapper.setProps({ proxies: [{ id: 8, status: 'active' } as any] })
+    await selectButtonByText(wrapper, 'OpenAI')
+    await wrapper.get('[data-testid="team-auto-auth-input"]').setValue('user@example.org----secret-pass')
+    await wrapper.get('[data-testid="team-auto-auth"]').trigger('click')
+    await flushPromises()
+
+    expect(teamAutoLoginMock).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 })
