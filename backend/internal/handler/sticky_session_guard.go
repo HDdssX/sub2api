@@ -50,14 +50,6 @@ func cloneGroupIDPtr(groupID *int64) *int64 {
 	return &v
 }
 
-func effectiveStickyGroupID(groupID *int64, selection *service.AccountSelectionResult) *int64 {
-	if selection != nil && selection.EffectiveGroup != nil {
-		id := selection.EffectiveGroup.ID
-		return &id
-	}
-	return cloneGroupIDPtr(groupID)
-}
-
 func (g *stickySessionRollbackGuard) stateFor(groupID *int64) *stickyGroupRollbackState {
 	if g.byGroup == nil {
 		g.byGroup = make(map[int64]*stickyGroupRollbackState, 1)
@@ -75,8 +67,10 @@ func (g *stickySessionRollbackGuard) RecordSelection(groupID *int64, selection *
 	if g == nil || g.sessionKey == "" || selection == nil || selection.Account == nil {
 		return
 	}
-	effGroupID := effectiveStickyGroupID(groupID, selection)
-	st := g.stateFor(effGroupID)
+	if selection.EffectiveGroupID != nil {
+		groupID = selection.EffectiveGroupID
+	}
+	st := g.stateFor(groupID)
 	if !st.initialized {
 		st.initialized = true
 		st.initialKnown = selection.StickyInitialKnown()

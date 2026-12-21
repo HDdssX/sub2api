@@ -1612,10 +1612,11 @@ func (s *GatewayService) newSelectionResult(ctx context.Context, groupID *int64,
 		return nil, err
 	}
 	selection := &AccountSelectionResult{
-		Account:     hydrated,
-		Acquired:    acquired,
-		ReleaseFunc: release,
-		WaitPlan:    waitPlan,
+		EffectiveGroupID: groupID,
+		Account:          hydrated,
+		Acquired:         acquired,
+		ReleaseFunc:      release,
+		WaitPlan:         waitPlan,
 	}
 	if tracker := stickySelectionTrackerFromContext(ctx); tracker != nil {
 		selection.stickyInitialAccountID = tracker.initialAccountID

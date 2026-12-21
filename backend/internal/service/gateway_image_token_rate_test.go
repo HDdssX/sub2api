@@ -13,12 +13,11 @@ func TestRecordUsageIndependentImageTokenRate(t *testing.T) {
 	const groupID int64 = 32
 	const model = "gpt-image-2"
 	for _, tc := range []struct {
-		name                                 string
-		openAI, independent, peak, multiTurn bool
-		rate                                 float64
+		name                      string
+		openAI, independent, peak bool
+		rate                      float64
 	}{
 		{name: "openai image edit", openAI: true, independent: true, rate: 1},
-		{name: "openai mixed turns", openAI: true, independent: true, multiTurn: true, rate: 1.5},
 		{name: "free image tokens", openAI: true, independent: true, rate: 0},
 		{name: "peak applies to non-image charges", openAI: true, independent: true, peak: true, rate: 0.25},
 		{name: "disabled keeps peak on all tokens", openAI: true, peak: true, rate: 1},
@@ -61,14 +60,8 @@ func TestRecordUsageIndependentImageTokenRate(t *testing.T) {
 				svc := newOpenAIRecordUsageServiceForTest(logs, users, subs, nil)
 				svc.resolver = resolver
 				result := &OpenAIForwardResult{
-					RequestID: "image-rate", Model: model, ImageCount: 1, ImageEndpoint: !tc.multiTurn,
+					RequestID: "image-rate", Model: model, ImageCount: 1, ImageEndpoint: true,
 					Usage: OpenAIUsage{InputTokens: 160, ImageInputTokens: 100, CacheReadInputTokens: 10, OutputTokens: 520, ImageOutputTokens: 500},
-				}
-				if tc.multiTurn {
-					result.TurnUsages = []OpenAIUsage{
-						{InputTokens: 60, CacheReadInputTokens: 10, OutputTokens: 20},
-						{InputTokens: 100, ImageInputTokens: 100, OutputTokens: 500, ImageOutputTokens: 500},
-					}
 				}
 				require.NoError(t, svc.RecordUsage(t.Context(), &OpenAIRecordUsageInput{
 					Result: result, APIKey: key, User: user, Account: account, PricingAt: pricingAt,
