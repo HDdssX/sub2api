@@ -366,12 +366,16 @@ func groupSupportsOpenAIFast(platform string) bool {
 }
 
 func sanitizeGroupOpenAIFast(group *Group) {
-	if group == nil || !groupSupportsOpenAIFast(group.Platform) {
-		if group != nil {
-			group.ForceOpenAIFast = false
-			group.ForceOpenAIUltrafast = false
-			group.FreeOpenAIFast = false
-		}
+	if group == nil {
+		return
+	}
+	if !groupSupportsOpenAIFast(group.Platform) {
+		group.ForceOpenAIFast = false
+		group.ForceOpenAIUltrafast = false
+		group.FreeOpenAIFast = false
+	}
+	if !group.ForceOpenAIFast {
+		group.ForceOpenAIFastTeamOnly = false
 	}
 }
 
@@ -629,6 +633,7 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		AllowMessagesDispatch:           input.AllowMessagesDispatch,
 		AllowLive:                       input.AllowLive,
 		ForceOpenAIFast:                 input.ForceOpenAIFast,
+		ForceOpenAIFastTeamOnly:         input.ForceOpenAIFastTeamOnly,
 		ForceOpenAIUltrafast:            input.ForceOpenAIUltrafast,
 		FreeOpenAIFast:                  input.FreeOpenAIFast,
 		RequireOAuthOnly:                input.RequireOAuthOnly,
@@ -1025,6 +1030,9 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 	}
 	if input.ForceOpenAIFast != nil {
 		group.ForceOpenAIFast = *input.ForceOpenAIFast
+	}
+	if input.ForceOpenAIFastTeamOnly != nil {
+		group.ForceOpenAIFastTeamOnly = *input.ForceOpenAIFastTeamOnly
 	}
 	if input.ForceOpenAIUltrafast != nil {
 		group.ForceOpenAIUltrafast = *input.ForceOpenAIUltrafast

@@ -1050,6 +1050,20 @@ func (_u *GroupUpdate) SetNillableForceOpenaiFast(v *bool) *GroupUpdate {
 	return _u
 }
 
+// SetForceOpenaiFastTeamOnly sets the "force_openai_fast_team_only" field.
+func (_u *GroupUpdate) SetForceOpenaiFastTeamOnly(v bool) *GroupUpdate {
+	_u.mutation.SetForceOpenaiFastTeamOnly(v)
+	return _u
+}
+
+// SetNillableForceOpenaiFastTeamOnly sets the "force_openai_fast_team_only" field if the given value is not nil.
+func (_u *GroupUpdate) SetNillableForceOpenaiFastTeamOnly(v *bool) *GroupUpdate {
+	if v != nil {
+		_u.SetForceOpenaiFastTeamOnly(*v)
+	}
+	return _u
+}
+
 // SetForceOpenaiUltrafast sets the "force_openai_ultrafast" field.
 func (_u *GroupUpdate) SetForceOpenaiUltrafast(v bool) *GroupUpdate {
 	_u.mutation.SetForceOpenaiUltrafast(v)
@@ -1936,6 +1950,9 @@ func (_u *GroupUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if value, ok := _u.mutation.ForceOpenaiFast(); ok {
 		_spec.SetField(group.FieldForceOpenaiFast, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.ForceOpenaiFastTeamOnly(); ok {
+		_spec.SetField(group.FieldForceOpenaiFastTeamOnly, field.TypeBool, value)
 	}
 	if value, ok := _u.mutation.ForceOpenaiUltrafast(); ok {
 		_spec.SetField(group.FieldForceOpenaiUltrafast, field.TypeBool, value)
@@ -3323,6 +3340,20 @@ func (_u *GroupUpdateOne) SetNillableForceOpenaiFast(v *bool) *GroupUpdateOne {
 	return _u
 }
 
+// SetForceOpenaiFastTeamOnly sets the "force_openai_fast_team_only" field.
+func (_u *GroupUpdateOne) SetForceOpenaiFastTeamOnly(v bool) *GroupUpdateOne {
+	_u.mutation.SetForceOpenaiFastTeamOnly(v)
+	return _u
+}
+
+// SetNillableForceOpenaiFastTeamOnly sets the "force_openai_fast_team_only" field if the given value is not nil.
+func (_u *GroupUpdateOne) SetNillableForceOpenaiFastTeamOnly(v *bool) *GroupUpdateOne {
+	if v != nil {
+		_u.SetForceOpenaiFastTeamOnly(*v)
+	}
+	return _u
+}
+
 // SetForceOpenaiUltrafast sets the "force_openai_ultrafast" field.
 func (_u *GroupUpdateOne) SetForceOpenaiUltrafast(v bool) *GroupUpdateOne {
 	_u.mutation.SetForceOpenaiUltrafast(v)
@@ -4239,6 +4270,9 @@ func (_u *GroupUpdateOne) sqlSave(ctx context.Context) (_node *Group, err error)
 	}
 	if value, ok := _u.mutation.ForceOpenaiFast(); ok {
 		_spec.SetField(group.FieldForceOpenaiFast, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.ForceOpenaiFastTeamOnly(); ok {
+		_spec.SetField(group.FieldForceOpenaiFastTeamOnly, field.TypeBool, value)
 	}
 	if value, ok := _u.mutation.ForceOpenaiUltrafast(); ok {
 		_spec.SetField(group.FieldForceOpenaiUltrafast, field.TypeBool, value)

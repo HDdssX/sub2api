@@ -257,6 +257,9 @@ func (Group) Fields() []ent.Field {
 		field.Bool("force_openai_fast").
 			Default(false).
 			Comment("是否强制此 OpenAI/Composite 分组请求使用 service_tier=priority"),
+		field.Bool("force_openai_fast_team_only").
+			Default(false).
+			Comment("Restrict forced Fast to Team and Team Premium accounts"),
 		field.Bool("force_openai_ultrafast").
 			Default(false).
 			Comment("是否对支持 Ultrafast 的模型强制使用 service_tier=ultrafast（优先于 force_openai_fast）"),

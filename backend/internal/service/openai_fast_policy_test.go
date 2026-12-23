@@ -773,3 +773,20 @@ func TestApplyOpenAIFastPolicyToBody_GroupForceFastAndUltrafastTogether(t *testi
 		}
 	}
 }
+
+func TestTeamOnlyGroupFast(t *testing.T) {
+	svc := newOpenAIGatewayServiceWithSettings(t, DefaultOpenAIFastPolicySettings())
+	ctx := context.WithValue(context.Background(), ctxkey.Group, &Group{ID: 7, Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true, ForceOpenAIFast: true, ForceOpenAIFastTeamOnly: true})
+	for plan, want := range map[string]string{"team": "priority", "self_serve_business_prolite": "priority", "team_premium": "priority", "plus": "", "pro": "", "": ""} {
+		account := &Account{Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: map[string]any{"plan_type": plan}}
+		for _, body := range []string{`{"type":"response.create","input":[]}`, `{"type":"response.create","service_tier":"priority","input":[]}`} {
+			httpBody, err := svc.applyOpenAIFastPolicyToBody(ctx, account, "gpt-5.6-sol", []byte(body))
+			require.NoError(t, err)
+			require.Equal(t, want, gjson.GetBytes(httpBody, "service_tier").String(), plan)
+			frame, blocked, err := svc.applyOpenAIFastPolicyToWSResponseCreate(ctx, account, "gpt-5.6-sol", []byte(body))
+			require.NoError(t, err)
+			require.Nil(t, blocked)
+			require.Equal(t, want, gjson.GetBytes(frame, "service_tier").String(), plan)
+		}
+	}
+}

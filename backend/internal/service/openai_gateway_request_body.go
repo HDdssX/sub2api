@@ -2226,6 +2226,22 @@ type OpenAIFastBlockedError struct {
 
 func (e *OpenAIFastBlockedError) Error() string { return e.Message }
 
+func groupExcludesFast(ctx context.Context, account *Account) bool {
+	if ctx == nil || account == nil || account.Platform != PlatformOpenAI {
+		return false
+	}
+	group, _ := ctx.Value(ctxkey.Group).(*Group)
+	if !IsGroupContextValid(group) || !groupSupportsOpenAIFast(group.Platform) || !group.ForceOpenAIFast || !group.ForceOpenAIFastTeamOnly {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(account.GetCredential("plan_type"))) {
+	case "team", "team_premium", "self_serve_business_prolite", "selfservebusinessprolite":
+		return false
+	default:
+		return true
+	}
+}
+
 // evaluateOpenAIFastPolicy returns the action and error message that should be
 // applied for a request with the given account/model/service_tier. When the
 // policy service is unavailable or no rule matches, it returns
@@ -2248,7 +2264,15 @@ func (e *OpenAIFastBlockedError) Error() string { return e.Message }
 //     维度天然互斥；同一 (scope, tier) 下若多条规则的 model whitelist
 //     发生重叠，admin 可通过规则顺序明确意图。因此采用 first-match 而
 //     非 BetaPolicy 那样的"block 覆盖 filter 覆盖 pass"语义。
-func (s *OpenAIGatewayService) evaluateOpenAIFastPolicy(ctx context.Context, account *Account, model, serviceTier string) (action, errMsg string) {
+func (s *OpenAIGatewayService) evaluateOpenAIFastPolicy(ctx context.Context, account *Account, model, serviceTier string) (string, string) {
+	action, message := s.configuredOpenAIFastPolicy(ctx, account, model, serviceTier)
+	if action != BetaPolicyActionBlock && (serviceTier == OpenAIFastTierPriority || action == OpenAIFastPolicyActionForcePriority) && groupExcludesFast(ctx, account) {
+		return BetaPolicyActionFilter, ""
+	}
+	return action, message
+}
+
+func (s *OpenAIGatewayService) configuredOpenAIFastPolicy(ctx context.Context, account *Account, model, serviceTier string) (action, errMsg string) {
 	if s == nil || s.settingService == nil {
 		return BetaPolicyActionPass, ""
 	}
@@ -2390,7 +2414,7 @@ func openAIModelSupportsUltrafast(model string) bool {
 // The two group flags are independent and resolve as Ultrafast > Fast > client:
 //   - ForceOpenAIUltrafast applies only to models that support Ultrafast
 //     (openAIModelSupportsUltrafast) and yields "ultrafast".
-//   - Otherwise ForceOpenAIFast yields "priority", for every model.
+//   - Otherwise ForceOpenAIFast yields "priority", for eligible accounts.
 //
 // So a group with only ForceOpenAIUltrafast leaves unsupported models to the
 // client, and a group with both flags falls back to Fast for them.
@@ -2416,7 +2440,7 @@ func openAIGroupForcedServiceTier(ctx context.Context, account *Account, model s
 			return OpenAIFastTierUltrafast
 		}
 	}
-	if group.ForceOpenAIFast {
+	if group.ForceOpenAIFast && !groupExcludesFast(ctx, account) {
 		return OpenAIFastTierPriority
 	}
 	return ""
@@ -2428,7 +2452,7 @@ func openAIGroupForcedServiceTier(ctx context.Context, account *Account, model s
 // normalizes the service_tier value (e.g. client alias "fast" → "priority").
 // action=force_priority rewrites any matched known tier to "priority". Before
 // the global policy is evaluated, a trusted request Group with
-// ForceOpenAIFast enabled unconditionally sets service_tier to "priority";
+// ForceOpenAIFast on eligible accounts sets service_tier to "priority";
 // ForceOpenAIUltrafast sets it to "ultrafast" for models that support it and
 // takes precedence there (see openAIGroupForcedServiceTier).
 // The global policy remains authoritative and may still pass, filter, or block

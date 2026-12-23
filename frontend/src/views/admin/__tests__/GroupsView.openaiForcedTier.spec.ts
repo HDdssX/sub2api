@@ -270,6 +270,25 @@ describe("GroupsView OpenAI forced service tier", () => {
     wrapper.unmount();
   });
 
+  it("saves Team-only Fast", async () => {
+    const wrapper = await openEditDialog({ ...sourceGroup, force_openai_fast: true });
+    await wrapper.get('[data-testid="edit-force-openai-fast-team-only"]').trigger("click");
+    expect(await submit(wrapper)).toMatchObject({ force_openai_fast_team_only: true });
+    wrapper.unmount();
+  });
+
+  it("clears the Team restriction when Fast is disabled", async () => {
+    const edit = await openEditDialog({
+      ...sourceGroup,
+      force_openai_fast: true,
+      force_openai_fast_team_only: true,
+    });
+    expect(edit.get('[data-testid="edit-force-openai-fast-team-only"]').attributes("aria-checked")).toBe("true");
+    await toggle(edit, "fast").trigger("click");
+    expect(await submit(edit)).toMatchObject({ force_openai_fast_team_only: false });
+    edit.unmount();
+  });
+
   it("turning on Ultra Fast keeps Force Fast as the fallback for other models", async () => {
     const wrapper = await openEditDialog({
       ...sourceGroup,

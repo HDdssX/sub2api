@@ -1,0 +1,1 @@
+ALTER TABLE groups ADD COLUMN IF NOT EXISTS force_openai_fast_team_only BOOLEAN NOT NULL DEFAULT FALSE;

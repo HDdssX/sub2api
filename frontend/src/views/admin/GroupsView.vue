@@ -1544,6 +1544,16 @@
           <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">
             {{ t("admin.groups.openaiFast.hint") }}
           </p>
+          <div v-if="createForm.force_openai_fast" class="mt-3 flex items-center justify-between gap-4 pl-4">
+            <label class="text-sm text-gray-600 dark:text-gray-400">
+              {{ t("admin.groups.openaiFast.teamOnly") }}
+            </label>
+            <Toggle
+              data-testid="create-force-openai-fast-team-only"
+              :aria-label="t('admin.groups.openaiFast.teamOnly')"
+              v-model="createForm.force_openai_fast_team_only"
+            />
+          </div>
           <div class="flex items-center justify-between gap-4 mt-4">
             <label class="text-sm text-gray-600 dark:text-gray-400">
               {{ t("admin.groups.openaiFast.forceUltrafast") }}
@@ -3161,6 +3171,16 @@
           <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">
             {{ t("admin.groups.openaiFast.hint") }}
           </p>
+          <div v-if="editForm.force_openai_fast" class="mt-3 flex items-center justify-between gap-4 pl-4">
+            <label class="text-sm text-gray-600 dark:text-gray-400">
+              {{ t("admin.groups.openaiFast.teamOnly") }}
+            </label>
+            <Toggle
+              data-testid="edit-force-openai-fast-team-only"
+              :aria-label="t('admin.groups.openaiFast.teamOnly')"
+              v-model="editForm.force_openai_fast_team_only"
+            />
+          </div>
           <div class="flex items-center justify-between gap-4 mt-4">
             <label class="text-sm text-gray-600 dark:text-gray-400">
               {{ t("admin.groups.openaiFast.forceUltrafast") }}
@@ -4893,6 +4913,7 @@ const createForm = reactive({
   monthly_limit_usd: null as number | null,
   long_context_pricing_enabled: true,
   force_openai_fast: false,
+  force_openai_fast_team_only: false,
   force_openai_ultrafast: false,
   free_openai_fast: false,
   model_pricing: [] as PricingFormEntry[],
@@ -5262,6 +5283,7 @@ const editForm = reactive({
   monthly_limit_usd: null as number | null,
   long_context_pricing_enabled: true,
   force_openai_fast: false,
+  force_openai_fast_team_only: false,
   force_openai_ultrafast: false,
   free_openai_fast: false,
   model_pricing: [] as PricingFormEntry[],
@@ -5764,6 +5786,7 @@ const closeCreateModal = () => {
   createForm.video_model_prices = createVideoModelPricesForm();
   createForm.long_context_pricing_enabled = true;
   createForm.force_openai_fast = false;
+  createForm.force_openai_fast_team_only = false;
   createForm.force_openai_ultrafast = false;
   createForm.free_openai_fast = false;
   createForm.model_pricing = [];
@@ -5890,6 +5913,10 @@ const handleCreateGroup = async () => {
       force_openai_fast: normalizeGroupOpenAIFast(
         createForm.platform,
         createForm.force_openai_fast,
+      ),
+      force_openai_fast_team_only: normalizeGroupOpenAIFast(
+        createForm.platform,
+        createForm.force_openai_fast && createForm.force_openai_fast_team_only,
       ),
       force_openai_ultrafast: normalizeGroupOpenAIFast(
         createForm.platform,
@@ -6045,6 +6072,7 @@ const handleEdit = async (group: AdminGroup) => {
   editForm.long_context_pricing_enabled =
     group.long_context_pricing_enabled ?? true;
   editForm.force_openai_fast = group.force_openai_fast ?? false;
+  editForm.force_openai_fast_team_only = group.force_openai_fast_team_only ?? false;
   editForm.force_openai_ultrafast = group.force_openai_ultrafast ?? false;
   editForm.free_openai_fast = group.free_openai_fast ?? false;
   editForm.model_pricing = groupPricingFromAPI(group.model_pricing);
@@ -6183,6 +6211,7 @@ const closeEditModal = () => {
   editForm.video_model_prices = createVideoModelPricesForm();
   editForm.long_context_pricing_enabled = true;
   editForm.force_openai_fast = false;
+  editForm.force_openai_fast_team_only = false;
   editForm.force_openai_ultrafast = false;
   editForm.free_openai_fast = false;
   editForm.model_pricing = [];
@@ -6243,6 +6272,10 @@ const handleUpdateGroup = async () => {
       force_openai_fast: normalizeGroupOpenAIFast(
         editForm.platform,
         editForm.force_openai_fast,
+      ),
+      force_openai_fast_team_only: normalizeGroupOpenAIFast(
+        editForm.platform,
+        editForm.force_openai_fast && editForm.force_openai_fast_team_only,
       ),
       force_openai_ultrafast: normalizeGroupOpenAIFast(
         editForm.platform,

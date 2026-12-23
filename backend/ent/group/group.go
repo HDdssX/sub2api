@@ -126,6 +126,8 @@ const (
 	FieldAllowLive = "allow_live"
 	// FieldForceOpenaiFast holds the string denoting the force_openai_fast field in the database.
 	FieldForceOpenaiFast = "force_openai_fast"
+	// FieldForceOpenaiFastTeamOnly holds the string denoting the force_openai_fast_team_only field in the database.
+	FieldForceOpenaiFastTeamOnly = "force_openai_fast_team_only"
 	// FieldForceOpenaiUltrafast holds the string denoting the force_openai_ultrafast field in the database.
 	FieldForceOpenaiUltrafast = "force_openai_ultrafast"
 	// FieldFreeOpenaiFast holds the string denoting the free_openai_fast field in the database.
@@ -286,6 +288,7 @@ var Columns = []string{
 	FieldAllowMessagesDispatch,
 	FieldAllowLive,
 	FieldForceOpenaiFast,
+	FieldForceOpenaiFastTeamOnly,
 	FieldForceOpenaiUltrafast,
 	FieldFreeOpenaiFast,
 	FieldRequireOauthOnly,
@@ -416,6 +419,8 @@ var (
 	DefaultAllowLive bool
 	// DefaultForceOpenaiFast holds the default value on creation for the "force_openai_fast" field.
 	DefaultForceOpenaiFast bool
+	// DefaultForceOpenaiFastTeamOnly holds the default value on creation for the "force_openai_fast_team_only" field.
+	DefaultForceOpenaiFastTeamOnly bool
 	// DefaultForceOpenaiUltrafast holds the default value on creation for the "force_openai_ultrafast" field.
 	DefaultForceOpenaiUltrafast bool
 	// DefaultFreeOpenaiFast holds the default value on creation for the "free_openai_fast" field.
@@ -710,6 +715,11 @@ func ByAllowLive(opts ...sql.OrderTermOption) OrderOption {
 // ByForceOpenaiFast orders the results by the force_openai_fast field.
 func ByForceOpenaiFast(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldForceOpenaiFast, opts...).ToFunc()
+}
+
+// ByForceOpenaiFastTeamOnly orders the results by the force_openai_fast_team_only field.
+func ByForceOpenaiFastTeamOnly(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldForceOpenaiFastTeamOnly, opts...).ToFunc()
 }
 
 // ByForceOpenaiUltrafast orders the results by the force_openai_ultrafast field.
