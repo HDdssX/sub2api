@@ -1355,6 +1355,58 @@ describe('OpenAI Team quick setup', () => {
     wrapper.unmount()
   })
 
+  it.each(['team', 'plus', 'self_serve_business_prolite'])(
+    'auto login accepts %s plan',
+    async (plan) => {
+      createAccountMock.mockClear()
+      teamAutoLoginMock.mockClear()
+      teamAutoLoginMock.mockResolvedValue({
+        email: 'user@example.org',
+        plan_type: plan,
+        refresh_token: 'test-rt',
+      })
+      const wrapper = mountModal([{ id: 2, name: '1', platform: 'openai', status: 'active' }])
+      await wrapper.setProps({ proxies: [{ id: 8, status: 'active' } as any] })
+      await selectButtonByText(wrapper, 'OpenAI')
+      await wrapper.get('[data-testid="team-auto-auth-input"]').setValue('user@example.org----secret-pass----JBSWY3DPEHPK3PXP')
+      await wrapper.get('[data-testid="team-auto-auth"]').trigger('click')
+      await flushPromises()
+      await flushPromises()
+
+      expect(createAccountMock).toHaveBeenCalledWith(expect.objectContaining({
+        name: 'user@example.org',
+        group_ids: [2],
+        concurrency: 4,
+        proxy_id: 8,
+        extra: expect.objectContaining({
+          codex_cli_only: true,
+          codex_fingerprint_mode: 'full',
+        }),
+      }))
+      wrapper.unmount()
+    }
+  )
+
+  it('auto login rejects free plan', async () => {
+    createAccountMock.mockClear()
+    teamAutoLoginMock.mockClear()
+    teamAutoLoginMock.mockResolvedValue({
+      email: 'user@example.org',
+      plan_type: 'free',
+      refresh_token: 'test-rt',
+    })
+    const wrapper = mountModal([{ id: 2, name: '1', platform: 'openai', status: 'active' }])
+    await wrapper.setProps({ proxies: [{ id: 8, status: 'active' } as any] })
+    await selectButtonByText(wrapper, 'OpenAI')
+    await wrapper.get('[data-testid="team-auto-auth-input"]').setValue('user@example.org----secret-pass----JBSWY3DPEHPK3PXP')
+    await wrapper.get('[data-testid="team-auto-auth"]').trigger('click')
+    await flushPromises()
+    await flushPromises()
+
+    expect(createAccountMock).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('auto logs in with email----password----2fa and creates the preset account', async () => {
     createAccountMock.mockClear()
     teamAutoLoginMock.mockClear()

@@ -857,12 +857,12 @@ export default {
         teamLogin: '打开 OpenAI 登录页',
         teamGroupRequired: '请先启用名为 1 的 OpenAI 分组。',
         teamProxyRequired: '请先在下方选择可用的代理。',
-        teamRequired: '未获取到邮箱或 Team 工作区，请重新授权并选择 Team。',
+        teamRequired: '未获取到邮箱或支持的订阅档位（Team / Team Premium / Plus），请重新授权。',
         teamAutoAuth: '自动登录',
         teamAutoAuthLoading: '登录中...',
         teamAutoAuthLoadingProgress: '登录中... ({current}/{total})',
-        teamAutoAuthPlaceholder: '邮箱----密码----2fa（每行一个，可多个账号串行登录）',
-        teamAutoAuthHint: '每行一个账号，自动登录流程使用 IP 管理中的所选代理串行登录，选择 Team 工作区并按上述默认配置添加账号。',
+        teamAutoAuthPlaceholder: '邮箱----密码----2fa[----邮箱验证码]（每行一个，可多个账号串行登录）',
+        teamAutoAuthHint: '每行一个账号，自动登录流程使用 IP 管理中的所选代理串行登录，自动识别并选择 Team / Team Premium / Plus 工作区，按上述默认配置添加账号；若账号触发邮箱验证，可在行尾追加 ----邮箱验证码。',
         teamAutoAuthInvalid: '请输入 邮箱----密码----2fa 格式的账号信息。',
         teamAutoAuthInvalidLine: '第 {line} 行格式错误，请输入 邮箱----密码----2fa。',
         teamAutoAuthBatchSuccess: '成功添加 {count} 个账号',
@@ -1463,7 +1463,9 @@ export default {
             OPENAI_TEAM_AUTO_LOGIN_PROXY_UNAVAILABLE: '所选代理不可用。',
             OPENAI_TEAM_AUTO_LOGIN_FAILED: 'OpenAI 自动登录失败：{detail}',
             OPENAI_TEAM_AUTO_LOGIN_EMAIL_MISMATCH: '登录返回的账号邮箱与输入不一致。',
-            OPENAI_TEAM_WORKSPACE_REQUIRED: '该账号没有可用的 Team 工作区。'
+            OPENAI_TEAM_AUTO_LOGIN_EMAIL_VERIFICATION_REQUIRED:
+              '该账号登录需要邮箱验证码，请查收邮箱验证码后按 邮箱----密码----2fa----邮箱验证码 重试。',
+            OPENAI_TEAM_WORKSPACE_REQUIRED: '该账号没有可用的 Team / Team Premium / Plus 订阅。'
           },
           // Refresh Token auth
           refreshTokenAuth: '手动输入 RT',

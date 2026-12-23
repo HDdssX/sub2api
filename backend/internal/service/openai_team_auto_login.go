@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -12,10 +13,11 @@ import (
 
 // OpenAITeamAutoLoginInput carries the credentials for the Team auto-login flow.
 type OpenAITeamAutoLoginInput struct {
-	Email    string
-	Password string
-	TOTP     string
-	ProxyID  *int64
+	Email     string
+	Password  string
+	TOTP      string
+	EmailCode string
+	ProxyID   *int64
 }
 
 // runOpenAITeamBrowserLogin is replaceable in tests.
@@ -104,9 +106,17 @@ func (s *OpenAIOAuthService) TeamAutoLogin(ctx context.Context, input *OpenAITea
 		Email:       strings.TrimSpace(input.Email),
 		Password:    input.Password,
 		TOTP:        strings.TrimSpace(input.TOTP),
+		EmailCode:   strings.TrimSpace(input.EmailCode),
 	})
 	if err != nil {
 		s.sessionStore.Delete(authResult.SessionID)
+		if errors.Is(err, openai.ErrTeamEmailVerificationRequired) {
+			return nil, infraerrors.New(
+				http.StatusBadGateway,
+				"OPENAI_TEAM_AUTO_LOGIN_EMAIL_VERIFICATION_REQUIRED",
+				"该账号登录需要邮箱验证码，请查收邮箱验证码后按 邮箱----密码----2fa----邮箱验证码 重试",
+			)
+		}
 		return nil, infraerrors.Newf(
 			http.StatusBadGateway,
 			"OPENAI_TEAM_AUTO_LOGIN_FAILED",
@@ -135,13 +145,25 @@ func (s *OpenAIOAuthService) TeamAutoLogin(ctx context.Context, input *OpenAITea
 			"登录返回的账号邮箱与输入不一致",
 		)
 	}
-	if !strings.EqualFold(strings.TrimSpace(tokenInfo.PlanType), "team") {
+	if !isSupportedOpenAIAutoLoginPlan(tokenInfo.PlanType) {
 		return nil, infraerrors.New(
 			http.StatusBadGateway,
 			"OPENAI_TEAM_WORKSPACE_REQUIRED",
-			"该账号没有可用的 Team 工作区",
+			"该账号没有可用的 Team / Team Premium / Plus 订阅",
 		)
 	}
 
 	return tokenInfo, nil
+}
+
+// isSupportedOpenAIAutoLoginPlan accepts paid ChatGPT subscription tiers
+// (Team, Team Premium/Business Premium, Plus, Pro, Enterprise, etc.) and
+// rejects free/unknown/abnormal accounts.
+func isSupportedOpenAIAutoLoginPlan(planType string) bool {
+	switch strings.ToLower(strings.TrimSpace(planType)) {
+	case "", "free", "unknown", "abnormal":
+		return false
+	default:
+		return true
+	}
 }

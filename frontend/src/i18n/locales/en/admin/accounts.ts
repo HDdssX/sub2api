@@ -734,12 +734,12 @@ export default {
         teamLogin: 'Sign in to OpenAI',
         teamGroupRequired: 'Enable the OpenAI group named 1 first.',
         teamProxyRequired: 'Select an active proxy below first.',
-        teamRequired: 'Missing email or Team workspace. Authorize again and select Team.',
+        teamRequired: 'Missing email or a supported subscription plan (Team / Team Premium / Plus). Authorize again.',
         teamAutoAuth: 'Auto login',
         teamAutoAuthLoading: 'Logging in...',
         teamAutoAuthLoadingProgress: 'Logging in... ({current}/{total})',
-        teamAutoAuthPlaceholder: 'email----password----2fa (one per line, multiple accounts login serially)',
-        teamAutoAuthHint: 'One account per line. Accounts log in serially using the selected proxy from IP management, choose the Team workspace, and are added with the defaults above.',
+        teamAutoAuthPlaceholder: 'email----password----2fa[----email code] (one per line, multiple accounts login serially)',
+        teamAutoAuthHint: 'One account per line. Accounts log in serially using the selected proxy from IP management, automatically choose the Team / Team Premium / Plus workspace, and are added with the defaults above. If OpenAI requests an email verification code, append ----code to the line.',
         teamAutoAuthInvalid: 'Enter account details as email----password----2fa.',
         teamAutoAuthInvalidLine: 'Line {line} is invalid. Enter account details as email----password----2fa.',
         teamAutoAuthBatchSuccess: 'Successfully added {count} account(s)',
@@ -1355,7 +1355,9 @@ export default {
             OPENAI_TEAM_AUTO_LOGIN_PROXY_UNAVAILABLE: 'The selected proxy is not available.',
             OPENAI_TEAM_AUTO_LOGIN_FAILED: 'OpenAI auto login failed: {detail}',
             OPENAI_TEAM_AUTO_LOGIN_EMAIL_MISMATCH: 'The signed-in account email does not match the entered email.',
-            OPENAI_TEAM_WORKSPACE_REQUIRED: 'This account has no available Team workspace.'
+            OPENAI_TEAM_AUTO_LOGIN_EMAIL_VERIFICATION_REQUIRED:
+              'This account requires an email verification code. Check the inbox and retry as email----password----2fa----email code.',
+            OPENAI_TEAM_WORKSPACE_REQUIRED: 'This account has no available Team / Team Premium / Plus subscription.'
           },
           // Refresh Token auth
           refreshTokenAuth: 'Manual RT Input',

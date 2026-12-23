@@ -169,10 +169,11 @@ func (h *OpenAIOAuthHandler) ExchangeCode(c *gin.Context) {
 
 // OpenAITeamAutoLoginRequest represents email/password/2FA login input.
 type OpenAITeamAutoLoginRequest struct {
-	Email    string `json:"email" binding:"required"`
-	Password string `json:"password" binding:"required"`
-	TOTP     string `json:"totp" binding:"required"`
-	ProxyID  *int64 `json:"proxy_id"`
+	Email     string `json:"email" binding:"required"`
+	Password  string `json:"password" binding:"required"`
+	TOTP      string `json:"totp" binding:"required"`
+	EmailCode string `json:"email_code"`
+	ProxyID   *int64 `json:"proxy_id"`
 }
 
 // TeamAutoLogin logs in via browser, selects Team workspace and returns token info.
@@ -185,10 +186,11 @@ func (h *OpenAIOAuthHandler) TeamAutoLogin(c *gin.Context) {
 	}
 
 	tokenInfo, err := h.openaiOAuthService.TeamAutoLogin(c.Request.Context(), &service.OpenAITeamAutoLoginInput{
-		Email:    req.Email,
-		Password: req.Password,
-		TOTP:     req.TOTP,
-		ProxyID:  req.ProxyID,
+		Email:     req.Email,
+		Password:  req.Password,
+		TOTP:      req.TOTP,
+		EmailCode: req.EmailCode,
+		ProxyID:   req.ProxyID,
 	})
 	if err != nil {
 		response.ErrorFrom(c, err)

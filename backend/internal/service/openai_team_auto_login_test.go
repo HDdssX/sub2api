@@ -139,6 +139,15 @@ func TestOpenAIOAuthServiceTeamAutoLoginSuccess(t *testing.T) {
 	require.True(t, strings.HasPrefix(gotLogin.AuthURL, "https://auth.openai.com/oauth/authorize"))
 }
 
+func TestOpenAIOAuthServiceTeamAutoLoginAcceptsPaidPlans(t *testing.T) {
+	for _, plan := range []string{"team", "plus", "self_serve_business_prolite", "self_serve_business_usage_based", "pro", "Team"} {
+		require.True(t, isSupportedOpenAIAutoLoginPlan(plan), "plan %q should be accepted", plan)
+	}
+	for _, plan := range []string{"", "free", "unknown", "abnormal"} {
+		require.False(t, isSupportedOpenAIAutoLoginPlan(plan), "plan %q should be rejected", plan)
+	}
+}
+
 func TestOpenAIOAuthServiceTeamAutoLoginRequiresTeamPlan(t *testing.T) {
 	orig := runOpenAITeamBrowserLogin
 	origSlots := openAITeamAutoLoginSlots
@@ -158,7 +167,7 @@ func TestOpenAIOAuthServiceTeamAutoLoginRequiresTeamPlan(t *testing.T) {
 		exchangeFn: func(context.Context, string, string, string, string, string) (*openai.TokenResponse, error) {
 			return &openai.TokenResponse{
 				AccessToken: "at",
-				IDToken:     buildOpenAITestIDToken(t, "user@example.com", "plus"),
+				IDToken:     buildOpenAITestIDToken(t, "user@example.com", "free"),
 				ExpiresIn:   3600,
 			}, nil
 		},
@@ -172,6 +181,30 @@ func TestOpenAIOAuthServiceTeamAutoLoginRequiresTeamPlan(t *testing.T) {
 	appErr, ok := err.(*infraerrors.ApplicationError)
 	require.True(t, ok)
 	require.Equal(t, "OPENAI_TEAM_WORKSPACE_REQUIRED", appErr.Reason)
+}
+
+func TestOpenAIOAuthServiceTeamAutoLoginEmailVerificationRequired(t *testing.T) {
+	orig := runOpenAITeamBrowserLogin
+	origSlots := openAITeamAutoLoginSlots
+	openAITeamAutoLoginSlots = make(chan struct{}, 2)
+	t.Cleanup(func() {
+		runOpenAITeamBrowserLogin = orig
+		openAITeamAutoLoginSlots = origSlots
+	})
+	proxyID := int64(7)
+	proxy := &Proxy{ID: proxyID, Protocol: "http", Host: "127.0.0.1", Port: 8080, Status: StatusActive}
+	runOpenAITeamBrowserLogin = func(context.Context, openai.TeamBrowserLoginRequest) (*openai.TeamBrowserLoginResult, error) {
+		return nil, openai.ErrTeamEmailVerificationRequired
+	}
+	svc := newTeamAutoLoginTestService(proxy, &openaiTeamAutoLoginOAuthStub{})
+	defer svc.Stop()
+
+	_, err := svc.TeamAutoLogin(context.Background(), &OpenAITeamAutoLoginInput{
+		Email: "user@example.com", Password: "pw", TOTP: "123456", ProxyID: &proxyID,
+	})
+	appErr, ok := err.(*infraerrors.ApplicationError)
+	require.True(t, ok)
+	require.Equal(t, "OPENAI_TEAM_AUTO_LOGIN_EMAIL_VERIFICATION_REQUIRED", appErr.Reason)
 }
 
 func TestOpenAIOAuthServiceTeamAutoLoginWrapsBrowserError(t *testing.T) {

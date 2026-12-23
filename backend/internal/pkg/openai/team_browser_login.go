@@ -26,8 +26,12 @@ import (
 
 const (
 	teamBrowserLoginTimeout = 2 * time.Minute
-	teamBrowserLoginUA      = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+	teamBrowserLoginUA      = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
 )
+
+// ErrTeamEmailVerificationRequired is returned when OpenAI requires an email
+// verification code in addition to the authenticator 2FA code.
+var ErrTeamEmailVerificationRequired = errors.New("OpenAI 登录需要邮箱验证码")
 
 // TeamBrowserLoginRequest describes one OpenAI email/password/2FA browser login.
 type TeamBrowserLoginRequest struct {
@@ -37,6 +41,7 @@ type TeamBrowserLoginRequest struct {
 	Email       string
 	Password    string
 	TOTP        string
+	EmailCode   string
 }
 
 // TeamBrowserLoginResult is the OAuth callback captured after browser login.
@@ -150,7 +155,7 @@ func RunTeamBrowserLogin(ctx context.Context, req TeamBrowserLoginRequest) (*Tea
 	workspaceSel := `input[name="workspace_id"]`
 
 	// Wait for either the email login page or a consent/workspace page.
-	if ok, err := waitOnPage(runCtx, 45*time.Second, emailSel, workspaceSel); err != nil || !ok {
+	if ok, err := waitOnPage(runCtx, 75*time.Second, emailSel, workspaceSel); err != nil || !ok {
 		return nil, pageFlowError(runCtx, "加载登录页超时", err)
 	}
 
@@ -177,45 +182,79 @@ func RunTeamBrowserLogin(ctx context.Context, req TeamBrowserLoginRequest) (*Tea
 		}
 	}
 
-	// After password, expect 2FA challenge or workspace consent.
-	hasMFA, cb, err := waitMFAOrWorkspaceOrCallback(runCtx, 30*time.Second, mfaSel, workspaceSel, callbackCh)
-	if err != nil {
-		return nil, pageFlowError(runCtx, "等待两步验证页超时", err)
-	}
-	if cb == "" {
+	// After password, handle verification challenges (2FA TOTP and/or email
+	// verification code) until the workspace consent page or callback appears.
+	totpUsed := false
+	emailCodeUsed := false
+	var cb string
+	for step := 0; step < 4; step++ {
+		hasCode, gotCB, err := waitMFAOrWorkspaceOrCallback(runCtx, 30*time.Second, mfaSel, workspaceSel, callbackCh)
+		if err != nil {
+			return nil, pageFlowError(runCtx, "等待验证页超时", err)
+		}
+		if gotCB != "" {
+			return parseTeamCallback(gotCB)
+		}
+		if !hasCode {
+			break // workspace consent page
+		}
 		mfaVisible, _ := isElementVisible(runCtx, mfaSel)
-		if hasMFA && mfaVisible {
-			code, err := resolveTeamTOTP(totpInput)
-			if err != nil {
-				return nil, err
+		if !mfaVisible {
+			continue
+		}
+		if isTeamEmailVerificationPage(runCtx) {
+			emailCode := strings.TrimSpace(req.EmailCode)
+			if emailCode == "" {
+				return nil, ErrTeamEmailVerificationRequired
 			}
-			if err := setInputValue(runCtx, mfaSel, code); err != nil {
-				return nil, pageFlowError(runCtx, "填写 2FA 验证码失败", err)
+			if emailCodeUsed {
+				return nil, pageFlowError(runCtx, "邮箱验证码无效或已过期", nil)
 			}
+			if err := setInputValue(runCtx, mfaSel, emailCode); err != nil {
+				return nil, pageFlowError(runCtx, "填写邮箱验证码失败", err)
+			}
+			oldURL := currentPageURL(runCtx)
 			if err := clickContinue(runCtx); err != nil {
-				return nil, pageFlowError(runCtx, "提交 2FA 验证码失败", err)
+				return nil, pageFlowError(runCtx, "提交邮箱验证码失败", err)
 			}
-			workspace, cb, err := waitWorkspaceOrCallback(runCtx, 30*time.Second, workspaceSel, callbackCh)
-			if err != nil {
-				return nil, pageFlowError(runCtx, "等待工作区选择页超时", err)
+			emailCodeUsed = true
+			if _, gotCB, err := waitAfterChallengeSubmit(runCtx, oldURL, 30*time.Second, workspaceSel, callbackCh); err != nil {
+				return nil, pageFlowError(runCtx, "邮箱验证码校验未通过", err)
+			} else if gotCB != "" {
+				return parseTeamCallback(gotCB)
 			}
-			if cb != "" {
-				return parseTeamCallback(cb)
-			}
-			if !workspace {
-				return nil, pageFlowError(runCtx, "未出现工作区选择页", nil)
-			}
+			continue
+		}
+		if totpUsed {
+			return nil, pageFlowError(runCtx, "两步验证未通过", nil)
+		}
+		code, err := resolveTeamTOTP(totpInput)
+		if err != nil {
+			return nil, err
+		}
+		if err := setInputValue(runCtx, mfaSel, code); err != nil {
+			return nil, pageFlowError(runCtx, "填写 2FA 验证码失败", err)
+		}
+		oldURL := currentPageURL(runCtx)
+		if err := clickContinue(runCtx); err != nil {
+			return nil, pageFlowError(runCtx, "提交 2FA 验证码失败", err)
+		}
+		totpUsed = true
+		if _, gotCB, err := waitAfterChallengeSubmit(runCtx, oldURL, 30*time.Second, workspaceSel, callbackCh); err != nil {
+			return nil, pageFlowError(runCtx, "两步验证未通过", err)
+		} else if gotCB != "" {
+			return parseTeamCallback(gotCB)
 		}
 	}
 
 	if cb == "" {
 		// Consent / workspace selection page.
 		if err := selectTeamWorkspace(runCtx, workspaceSel); err != nil {
-			return nil, pageFlowError(runCtx, "选择 Team 工作区失败", err)
+			return nil, pageFlowError(runCtx, "选择工作区失败", err)
 		}
 		time.Sleep(400 * time.Millisecond)
 		if err := clickContinue(runCtx); err != nil {
-			return nil, pageFlowError(runCtx, "确认 Team 工作区失败", err)
+			return nil, pageFlowError(runCtx, "确认工作区失败", err)
 		}
 		select {
 		case cb = <-callbackCh:
@@ -227,6 +266,66 @@ func RunTeamBrowserLogin(ctx context.Context, req TeamBrowserLoginRequest) (*Tea
 	}
 
 	return parseTeamCallback(cb)
+}
+
+func isTeamEmailVerificationPage(ctx context.Context) bool {
+	var result bool
+	expr := `(() => {
+  const path = location.pathname || '';
+  const text = (document.body && document.body.innerText) ? document.body.innerText : '';
+  return path.includes('/email-verification') || /check your inbox|check your email/i.test(text);
+})()`
+	if err := evalExpr(ctx, expr, &result); err != nil {
+		return false
+	}
+	return result
+}
+
+func currentPageURL(ctx context.Context) string {
+	var u string
+	if err := evalExpr(ctx, "location.href", &u); err != nil {
+		return ""
+	}
+	return u
+}
+
+// waitAfterChallengeSubmit waits for the verification page to navigate after
+// submitting a code, preventing the next loop iteration from reading the same
+// still-visible input during the navigation tick.
+func waitAfterChallengeSubmit(
+	ctx context.Context,
+	oldURL string,
+	timeout time.Duration,
+	workspaceSel string,
+	callbackCh <-chan string,
+) (bool, string, error) {
+	deadline := time.Now().Add(timeout)
+	workspaceExpr := visibleExpr(workspaceSel)
+	for {
+		select {
+		case cb := <-callbackCh:
+			return false, cb, nil
+		default:
+		}
+		if err := ctx.Err(); err != nil {
+			return false, "", err
+		}
+		var ws bool
+		if err := evalExpr(ctx, workspaceExpr, &ws); err == nil && ws {
+			return false, "", nil
+		}
+		if url := currentPageURL(ctx); url != "" && url != oldURL {
+			return true, "", nil
+		}
+		if time.Now().After(deadline) {
+			return false, "", context.DeadlineExceeded
+		}
+		select {
+		case <-ctx.Done():
+			return false, "", ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
 }
 
 func parseTeamCallback(raw string) (*TeamBrowserLoginResult, error) {
@@ -337,9 +436,13 @@ const selectTeamWorkspaceExpr = `(() => {
     return { value: input.value, text };
   });
   const isPersonal = (text) => /personal|个人/i.test(text || '');
+  // Prefer an organization workspace (Team / Team Premium); Plus accounts only
+  // have a Personal workspace, so fall back to it.
   let pick = options.find((o) => !isPersonal(o.text) && /team|business|workspace|团队|企业/i.test(o.text));
   if (!pick) pick = options.find((o) => !isPersonal(o.text));
-  if (!pick) return JSON.stringify({ ok: false, reason: 'no_team', options });
+  if (!pick) pick = options.find((o) => isPersonal(o.text));
+  if (!pick) pick = options[0];
+  if (!pick) return JSON.stringify({ ok: false, reason: 'no_workspace', options });
   const target = inputs.find((i) => i.value === pick.value);
   if (!target) return JSON.stringify({ ok: false, reason: 'missing', options });
   target.click();
@@ -530,13 +633,13 @@ func selectTeamWorkspace(ctx context.Context, selector string) error {
 				if res.OK {
 					return nil
 				}
-				if res.Reason == "no_team" {
-					return errors.New("该账号没有可用的 Team 工作区")
+				if res.Reason == "no_workspace" || res.Reason == "no_team" {
+					return errors.New("该账号没有可用的工作区")
 				}
 			}
 		}
 		if time.Now().After(deadline) {
-			return errors.New("无法选择 Team 工作区")
+			return errors.New("无法选择工作区")
 		}
 		select {
 		case <-ctx.Done():

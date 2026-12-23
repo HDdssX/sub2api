@@ -6490,6 +6490,11 @@ const handleSubmit = async () => {
   })
 }
 
+const isSupportedOpenAIAutoLoginPlan = (planType?: string): boolean => {
+  const normalized = (planType || '').trim().toLowerCase()
+  return Boolean(normalized) && !['free', 'unknown', 'abnormal'].includes(normalized)
+}
+
 const resolveTeamPreset = (): { groupId: number; proxyId: number } | null => {
   const group = props.groups.find(
     g => g.platform === 'openai' && g.status === 'active' && g.name === '1'
@@ -6514,6 +6519,7 @@ interface TeamAutoAuthEntry {
   email: string
   password: string
   totp: string
+  emailCode?: string
 }
 
 const parseTeamAutoAuthLines = (raw: string): { entries: TeamAutoAuthEntry[]; invalidLine: number } => {
@@ -6523,12 +6529,13 @@ const parseTeamAutoAuthLines = (raw: string): { entries: TeamAutoAuthEntry[]; in
     const line = lines[i].trim()
     if (!line) continue
     const parts = line.split('----')
-    if (parts.length !== 3) return { entries: [], invalidLine: i + 1 }
+    if (parts.length !== 3 && parts.length !== 4) return { entries: [], invalidLine: i + 1 }
     const email = parts[0].trim()
     const password = parts[1].trim()
     const totp = parts[2].trim()
     if (!email || !password || !totp) return { entries: [], invalidLine: i + 1 }
-    entries.push({ raw: line, email, password, totp })
+    const emailCode = (parts[3] ?? '').trim() || undefined
+    entries.push({ raw: line, email, password, totp, emailCode })
   }
   return { entries, invalidLine: 0 }
 }
@@ -6569,10 +6576,11 @@ const startTeamAutoAuth = async () => {
           email: entry.email,
           password: entry.password,
           totp: entry.totp,
+          ...(entry.emailCode ? { email_code: entry.emailCode } : {}),
           proxy_id: preset.proxyId
         })) as unknown as OpenAITokenInfo
         const email = tokenInfo.email?.trim() ?? ''
-        if (!email || tokenInfo.plan_type !== 'team') {
+        if (!email || !isSupportedOpenAIAutoLoginPlan(tokenInfo.plan_type)) {
           failures.push({ raw: entry.raw, email: entry.email, message: t('admin.accounts.openai.teamRequired') })
           continue
         }

@@ -537,6 +537,7 @@ export async function teamAutoLogin(payload: {
   email: string
   password: string
   totp: string
+  email_code?: string
   proxy_id: number
 }): Promise<Record<string, unknown>> {
   const { data } = await apiClient.post<Record<string, unknown>>(
