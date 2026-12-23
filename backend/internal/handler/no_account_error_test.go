@@ -75,7 +75,7 @@ func TestCompositeNoAccountRuleKeepsOtherClassifications(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			c := newTestGinContextWithRequest()
-			ctx := service.WithCompositeCandidatePlatforms(c.Request.Context(), []string{service.PlatformDeepseek, service.PlatformZhipu})
+			ctx := service.WithResolvedTargetPlatform(c.Request.Context(), service.PlatformZhipu)
 			c.Request = c.Request.WithContext(ctx)
 			service.BindErrorPassthroughService(c, responses)
 			original := noAccountErrorClassification{Status: tt.status, Message: "default message", RetryAfterSeconds: 30}

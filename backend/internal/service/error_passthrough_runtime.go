@@ -30,7 +30,7 @@ func getBoundErrorPassthroughService(c *gin.Context) *ErrorPassthroughService {
 	return svc
 }
 
-// ApplyCompositeAccountSelectionErrorRule uses the resolved platform or candidate pool.
+// ApplyCompositeAccountSelectionErrorRule uses the resolved platform.
 func ApplyCompositeAccountSelectionErrorRule(c *gin.Context, status int, message string) (int, string) {
 	svc := getBoundErrorPassthroughService(c)
 	if svc == nil || c.Request == nil {
@@ -38,7 +38,7 @@ func ApplyCompositeAccountSelectionErrorRule(c *gin.Context, status int, message
 	}
 
 	ctx := c.Request.Context()
-	platforms := CompositeCandidatePlatformsFromContext(ctx)
+	var platforms []string
 	if platform, ok := ResolvedTargetPlatformFromContext(ctx); ok {
 		platforms = []string{platform}
 	}
