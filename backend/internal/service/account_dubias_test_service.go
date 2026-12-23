@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"strings"
@@ -81,6 +82,10 @@ func loadDubiasDetector(ctx context.Context) (*lmfpd.Detector, error) {
 // DubiasTest sends Dubias fingerprint challenges to the account's model,
 // then scores the replies and returns the identified model name.
 func (s *AccountTestService) DubiasTest(ctx context.Context, accountID int64, modelID string) (*DubiasTestResult, error) {
+	return s.dubiasTest(ctx, accountID, modelID, false)
+}
+
+func (s *AccountTestService) dubiasTest(ctx context.Context, accountID int64, modelID string, automatic bool) (*DubiasTestResult, error) {
 	if s == nil || s.accountRepo == nil {
 		return nil, infraerrors.New(http.StatusServiceUnavailable, "DUBIAS_TEST_UNAVAILABLE", "账号测试服务不可用")
 	}
@@ -124,7 +129,7 @@ func (s *AccountTestService) DubiasTest(ctx context.Context, accountID int64, mo
 		wg.Add(1)
 		go func(i int, challenge lmfpd.Challenge) {
 			defer wg.Done()
-			text, callErr := s.sendOpenAIDubiasPrompt(testCtx, account, testModelID, challenge.Prompt)
+			text, callErr := s.sendOpenAIDubiasPrompt(testCtx, account, testModelID, challenge.Prompt, automatic)
 			outputs[i] = lmfpd.Output{Text: text, ExpectedCount: challenge.ExpectedCount}
 			sample := DubiasTestSample{
 				Index:         i,
@@ -182,7 +187,7 @@ func (s *AccountTestService) DubiasTest(ctx context.Context, accountID int64, mo
 	}, nil
 }
 
-func (s *AccountTestService) sendOpenAIDubiasPrompt(ctx context.Context, account *Account, modelID, prompt string) (string, error) {
+func (s *AccountTestService) sendOpenAIDubiasPrompt(ctx context.Context, account *Account, modelID, prompt string, automatic bool) (string, error) {
 	credentialAccount := account
 	if account.IsCredentialShadow() {
 		resolved, err := resolveCredentialAccount(ctx, s.accountRepo, account)
@@ -255,10 +260,17 @@ func (s *AccountTestService) sendOpenAIDubiasPrompt(ctx context.Context, account
 		defer func() { _ = resp.Body.Close() }()
 		if resp.StatusCode != http.StatusOK {
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-			if resp.StatusCode == http.StatusUnauthorized && s.accountRepo != nil {
+			if !automatic && resp.StatusCode == http.StatusUnauthorized && s.accountRepo != nil {
 				_ = s.accountRepo.SetError(ctx, account.ID, fmt.Sprintf("Dubias test authentication failed (401): %s", string(body)))
 			}
 			return "", fmt.Errorf("API returned %d: %s", resp.StatusCode, truncateDubiasError(string(body)))
+		}
+		if automatic {
+			if updates, err := extractOpenAICodexProbeUpdates(resp); err == nil && len(updates) > 0 {
+				if err := s.accountRepo.UpdateExtra(ctx, account.ID, updates); err != nil {
+					log.Printf("[QuotaMonitor] quota update failed account=%d", account.ID)
+				}
+			}
 		}
 		return collectOpenAIResponsesText(resp.Body)
 	}
@@ -277,7 +289,7 @@ func (s *AccountTestService) sendOpenAIDubiasPrompt(ctx context.Context, account
 			return "", fmt.Errorf("invalid base URL: %w", err)
 		}
 		if !openai_compat.ShouldUseResponsesAPI(account.Extra) {
-			return s.sendOpenAIDubiasChatCompletions(ctx, account, testModelID, prompt, normalizedBaseURL, authToken)
+			return s.sendOpenAIDubiasChatCompletions(ctx, account, testModelID, prompt, normalizedBaseURL, authToken, automatic)
 		}
 		apiURL := buildOpenAIResponsesURLForPlatform(credentialAccount.Platform, normalizedBaseURL)
 		officialAPIKey := credentialAccount.IsOpenAIApiKey() && isOfficialOpenAIModelsBaseURL(apiURL)
@@ -319,6 +331,7 @@ func (s *AccountTestService) sendOpenAIDubiasChatCompletions(
 	ctx context.Context,
 	account *Account,
 	testModelID, prompt, normalizedBaseURL, authToken string,
+	automatic bool,
 ) (string, error) {
 	apiURL := buildOpenAIChatCompletionsURL(normalizedBaseURL)
 	payload := createOpenAIChatCompletionsTestPayload(testModelID, prompt)
@@ -348,7 +361,7 @@ func (s *AccountTestService) sendOpenAIDubiasChatCompletions(
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		if resp.StatusCode == http.StatusUnauthorized && s.accountRepo != nil {
+		if !automatic && resp.StatusCode == http.StatusUnauthorized && s.accountRepo != nil {
 			_ = s.accountRepo.SetError(ctx, account.ID, fmt.Sprintf("Dubias test authentication failed (401): %s", string(body)))
 		}
 		return "", fmt.Errorf("Chat Completions API returned %d: %s", resp.StatusCode, truncateDubiasError(string(body)))
