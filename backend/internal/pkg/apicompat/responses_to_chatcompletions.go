@@ -48,9 +48,10 @@ func ResponsesToChatCompletionsWithOptions(resp *ResponsesResponse, model string
 	var refusalText string
 	var reasoningText string
 	var reasoningDetails []ChatReasoningDetail
+	var reasoningJoiner ReasoningJoiner
 	var toolCalls []ChatToolCall
 
-	for _, item := range resp.Output {
+	for index, item := range resp.Output {
 		switch item.Type {
 		case "message":
 			for _, part := range item.Content {
@@ -83,7 +84,7 @@ func ResponsesToChatCompletionsWithOptions(resp *ResponsesResponse, model string
 				},
 			})
 		case "reasoning":
-			reasoningText += responsesReasoningText(item)
+			reasoningText += responsesReasoningText(&reasoningJoiner, index, item)
 			if opts.AnthropicReasoningDetails {
 				if detail, ok := anthropicThinkingReasoningDetail(item.EncryptedContent, len(reasoningDetails)); ok {
 					reasoningDetails = append(reasoningDetails, detail)
@@ -179,6 +180,7 @@ type ResponsesEventToChatState struct {
 	OutputIndexToToolIndex map[int]int // Responses output_index → Chat tool_calls index
 	OutputIndexToArguments map[int]string
 	argumentBuffers        map[int]*strings.Builder
+	reasoningJoiner        ReasoningJoiner
 	IncludeUsage           bool
 	Usage                  *ChatUsage
 
@@ -213,6 +215,9 @@ func ResponsesEventToChatChunks(evt *ResponsesStreamEvent, state *ResponsesEvent
 	case "response.refusal.delta":
 		return resToChatHandleRefusalDelta(evt, state)
 	case "response.output_item.added":
+		if evt.OutputIndex == state.reasoningJoiner.item {
+			state.reasoningJoiner.item = -1 // the index now belongs to another item
+		}
 		return resToChatHandleOutputItemAdded(evt, state)
 	case "response.output_item.done":
 		return resToChatHandleOutputItemDone(evt, state)
@@ -419,7 +424,7 @@ func resToChatHandleReasoningDelta(evt *ResponsesStreamEvent, state *ResponsesEv
 	if evt.Delta == "" {
 		return nil
 	}
-	reasoning := evt.Delta
+	reasoning := state.reasoningJoiner.Join(evt.OutputIndex, evt.SummaryIndex, evt.Delta)
 	return []ChatCompletionsChunk{makeChatDeltaChunk(state, ChatDelta{ReasoningContent: &reasoning})}
 }
 
