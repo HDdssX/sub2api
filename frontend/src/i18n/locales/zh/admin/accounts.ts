@@ -91,6 +91,8 @@ export default {
       // Schedulable toggle
       schedulable: '参与调度',
       schedulableHint: '开启后账号参与API请求调度',
+      dubiasMonitor: '自动 Dubias 巡检。调度开启时每 5 分钟、关闭时每 2 小时、5h 或 7d 重置后检测。Luna 停调度，Sol 恢复调度并邮件通知。',
+      dubiasMonitorFailed: '切换 Dubias 巡检失败',
       schedulableEnabled: '调度已开启',
       schedulableDisabled: '调度已关闭',
       failedToToggleSchedulable: '切换调度状态失败',

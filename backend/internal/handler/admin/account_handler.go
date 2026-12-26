@@ -2816,6 +2816,39 @@ func (h *AccountHandler) GetBatchUsage(c *gin.Context) {
 	})
 }
 
+func (h *AccountHandler) SetDubiasMonitor(c *gin.Context) {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	var req struct {
+		Enabled *bool `json:"enabled" binding:"required"`
+	}
+	if err != nil || id <= 0 || c.ShouldBindJSON(&req) != nil || req.Enabled == nil {
+		response.BadRequest(c, "Expected account ID and enabled flag")
+		return
+	}
+	ctx := c.Request.Context()
+	a, err := h.adminService.GetAccount(ctx, id)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	if !a.IsOpenAI() || a.IsSyntheticUITest() {
+		response.BadRequest(c, "Dubias requires an OpenAI account")
+		return
+	}
+	since := ""
+	if *req.Enabled {
+		since = a.GetExtraString(service.DubiasMonitorSince)
+		if since == "" {
+			since = time.Now().UTC().Format(time.RFC3339Nano)
+		}
+	}
+	if err := h.adminService.UpdateAccountExtra(ctx, id, map[string]any{service.DubiasMonitorSince: since}); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"since": since})
+}
+
 // SetSchedulableRequest represents the request body for setting schedulable status
 type SetSchedulableRequest struct {
 	Schedulable bool `json:"schedulable"`

@@ -661,6 +661,11 @@ export async function setSchedulable(id: number, schedulable: boolean): Promise<
   return data
 }
 
+export async function setDubiasMonitor(id: number, enabled: boolean): Promise<string> {
+  const { data } = await apiClient.post<{ since: string }>(`/admin/accounts/${id}/dubias-monitor`, { enabled })
+  return data.since
+}
+
 /**
  * Get available models for an account
  * @param id - Account ID
@@ -1243,6 +1248,7 @@ export const accountsAPI = {
   getTempUnschedulableStatus,
   resetTempUnschedulable,
   setSchedulable,
+  setDubiasMonitor,
   getAvailableModels,
   syncUpstreamModels,
   syncUpstreamModelsPreview,

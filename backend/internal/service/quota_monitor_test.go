@@ -11,14 +11,15 @@ import (
 
 type quotaMonitorRepo struct {
 	AccountRepository
-	stops int
+	current *Account
 }
 
+func (r *quotaMonitorRepo) GetByID(context.Context, int64) (*Account, error) { return r.current, nil }
 func (r *quotaMonitorRepo) SetSchedulable(_ context.Context, id int64, on bool) error {
-	if on || id != 8 {
+	if id != r.current.ID || on == r.current.Schedulable {
 		return errors.New("unexpected scheduling change")
 	}
-	r.stops++
+	r.current.Schedulable = on
 	return nil
 }
 
@@ -43,54 +44,70 @@ func TestQuotaMonitorGroup(t *testing.T) {
 	require.Equal(t, 2, n)
 }
 
-func TestQuotaMonitorReset(t *testing.T) {
-	for _, tc := range []struct {
-		decision, model string
-		stop            bool
-	}{
-		{"scored", "gpt-5.6-luna", true}, {"scored", monitorModel, false}, {"unscorable", "gpt-5.6-luna", false}, {"scored", "gpt-6-luna", false}, {"", "", false},
-	} {
-		now := time.Now().Truncate(time.Second)
-		a := Account{ID: 8, Extra: map[string]any{"codex_5h_reset_at": now.Add(time.Minute).Format(time.RFC3339)}}
-		repo := &quotaMonitorRepo{}
-		probes, emails := 0, 0
-		m := quotaMonitor{dir: t.TempDir(), repo: repo, probe: func(_ context.Context, id int64, model string) (*DubiasTestResult, error) {
-			probes++
-			require.Equal(t, "gpt-6.2-sol", model)
-			if tc.decision == "" {
-				return nil, context.DeadlineExceeded
-			}
-			return &DubiasTestResult{Decision: tc.decision, Prediction: tc.model}, nil
-		}, send: func(_, body string) error {
-			emails++
-			require.Contains(t, body, "gpt-5.6-luna")
-			require.Equal(t, 1, repo.stops)
-			if emails == 1 {
-				return errors.New("offline")
-			}
-			return nil
-		}}
-		check := func(offset time.Duration) error { return m.checkReset(context.Background(), &a, now.Add(offset)) }
-		require.NoError(t, check(0))
-		require.Zero(t, probes)
-		a.Extra["codex_5h_reset_at"] = now.Add(5 * time.Hour).Format(time.RFC3339)
-		err := check(time.Minute)
-		if tc.stop || tc.decision == "" {
-			require.Error(t, err)
-		} else {
-			require.NoError(t, err)
+func TestQuotaMonitorDubias(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	a := Account{ID: 8, Status: StatusActive, Platform: PlatformOpenAI, Schedulable: true, Extra: map[string]any{}}
+	repo := &quotaMonitorRepo{current: &a}
+	probes, emails := 0, 0
+	result := DubiasTestResult{Decision: "scored", Prediction: "gpt-5.6-luna"}
+	m := quotaMonitor{dir: t.TempDir(), repo: repo, probe: func(_ context.Context, id int64, model string) (*DubiasTestResult, error) {
+		probes++
+		require.Equal(t, "gpt-6.2-sol", model)
+		return &result, nil
+	}, send: func(_, body string) error {
+		emails++
+		if emails == 1 {
+			return errors.New("offline")
 		}
-		require.NoError(t, check(2*time.Minute))
-		require.NoError(t, check(3*time.Minute))
-		require.Equal(t, 1, probes)
-		if tc.stop {
-			require.Equal(t, 2, emails)
-			require.Equal(t, 1, repo.stops)
-		} else {
-			require.Zero(t, emails)
-			require.Zero(t, repo.stops)
-		}
+		require.Contains(t, body, result.Prediction)
+		return nil
+	}}
+	check := func(minutes int) error {
+		return m.checkDubias(context.Background(), &a, now.Add(time.Duration(minutes)*time.Minute))
 	}
+	require.NoError(t, check(0))
+	require.Zero(t, probes)
+	a.Extra[DubiasMonitorSince] = now.Format(time.RFC3339)
+	for _, key := range []string{"codex_5h_reset_at", "codex_7d_reset_at"} {
+		a.Extra[key] = now.Add(5 * time.Minute).Format(time.RFC3339)
+	}
+	require.NoError(t, check(4))
+	require.Zero(t, probes)
+	require.Error(t, check(5))
+	require.False(t, a.Schedulable)
+	require.NoError(t, check(6))
+	require.Equal(t, 2, emails)
+	require.NoError(t, check(124))
+	require.Equal(t, 1, probes)
+	result.Prediction = monitorModel
+	require.NoError(t, check(125))
+	require.True(t, a.Schedulable)
+	require.Equal(t, 3, emails)
+	require.Equal(t, 2, probes)
+	require.NoError(t, check(130))
+	require.Equal(t, 3, probes)
+	require.Equal(t, 3, emails)
+	a.Extra["codex_7d_reset_at"] = now.Add(132 * time.Minute).Format(time.RFC3339)
+	require.NoError(t, check(131))
+	result.Decision = "unscorable"
+	result.Prediction = "gpt-5.6-luna"
+	require.NoError(t, check(132))
+	require.True(t, a.Schedulable)
+	require.Equal(t, 4, probes)
+	a.Extra["codex_5h_reset_at"] = now.Add(134 * time.Minute).Format(time.RFC3339)
+	require.NoError(t, check(133))
+	result.Decision = "scored"
+	result.Prediction = "gpt-6-luna"
+	require.NoError(t, check(134))
+	require.Equal(t, 5, probes)
+	require.True(t, a.Schedulable)
+	m.probe = func(context.Context, int64, string) (*DubiasTestResult, error) {
+		delete(a.Extra, DubiasMonitorSince)
+		return &DubiasTestResult{Decision: "scored", Prediction: "gpt-5.6-luna"}, nil
+	}
+	require.NoError(t, check(139))
+	require.True(t, a.Schedulable)
+	require.Equal(t, 3, emails)
 }
 
 func TestQuotaMonitorDrift(t *testing.T) {

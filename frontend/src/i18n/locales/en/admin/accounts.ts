@@ -93,6 +93,8 @@ export default {
       // Schedulable toggle
       schedulable: 'Schedulable',
       schedulableHint: 'Enable to include this account in API request scheduling',
+      dubiasMonitor: 'Automatic Dubias checks every 5 min when scheduled, every 2 h when paused, and after 5h or 7d resets. Luna pauses scheduling and Sol resumes it. Changes trigger email.',
+      dubiasMonitorFailed: 'Failed to toggle Dubias checks',
       schedulableEnabled: 'Scheduling enabled',
       schedulableDisabled: 'Scheduling disabled',
       failedToToggleSchedulable: 'Failed to toggle scheduling status',

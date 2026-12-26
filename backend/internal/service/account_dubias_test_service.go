@@ -201,7 +201,9 @@ func (s *AccountTestService) sendOpenAIDubiasPrompt(ctx context.Context, account
 	if testModelID == "" {
 		testModelID = openai.DefaultTestModel
 	}
-	testModelID = account.GetMappedModel(testModelID)
+	if !automatic {
+		testModelID = account.GetMappedModel(testModelID)
+	}
 
 	proxyURL := ""
 	if account.ProxyID != nil && account.Proxy != nil {

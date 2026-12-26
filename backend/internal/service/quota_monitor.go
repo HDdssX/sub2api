@@ -59,8 +59,6 @@ func (s *ScheduledTestRunnerService) startQuotaMonitor(c *cron.Cron) {
 type resetWatch struct {
 	Due     int64
 	Checked int64
-	Disable bool
-	Notify  bool
 }
 
 func (w *resetWatch) observe(reset, now int64) bool {
@@ -122,7 +120,7 @@ func (m quotaMonitor) tick() {
 			continue
 		}
 		jobs.Go(func() error {
-			if err := m.checkReset(ctx, a, now); err != nil {
+			if err := m.checkDubias(ctx, a, now); err != nil {
 				log.Printf("[QuotaMonitor] account=%d: %v", a.ID, err)
 			}
 			return nil
@@ -174,55 +172,111 @@ func (m quotaMonitor) checkGroup(accounts []Account, now time.Time) error {
 	return saveQuotaState(path, total < 100)
 }
 
-func (m quotaMonitor) checkReset(ctx context.Context, a *Account, now time.Time) error {
-	path := filepath.Join(m.dir, fmt.Sprintf("%d.json", a.ID))
-	var w resetWatch
+const DubiasMonitorSince = "dubias_monitor_since"
+
+type dubiasWatch struct {
+	Since      string
+	Last       int64
+	Scheduled  bool
+	Five, Week resetWatch
+	Pending    []string
+}
+
+func (m quotaMonitor) checkDubias(ctx context.Context, a *Account, now time.Time) error {
+	path := filepath.Join(m.dir, fmt.Sprintf("dubias-%d.json", a.ID))
+	var w dubiasWatch
 	if err := readQuotaState(path, &w); err != nil {
 		return err
 	}
-	if !w.Disable && !w.Notify {
-		old := w
-		reset, _ := openAICodexWindowResetAt(a.Extra, "5h")
-		due := w.observe(reset.Unix(), now.Unix())
-		if old == w {
-			return nil
-		}
-		if err := ctx.Err(); err != nil {
+	since := a.GetExtraString(DubiasMonitorSince)
+	if since != "" {
+		if err := m.runDubias(ctx, a, now, since, path, &w); err != nil {
 			return err
-		}
-		// Claim before the billed request so a restart cannot repeat it.
-		if err := saveQuotaState(path, w); err != nil {
-			return err
-		}
-		if !due {
-			return nil
-		}
-		result, err := m.probe(ctx, a.ID, monitorModel)
-		if err != nil || result == nil {
-			return fmt.Errorf("Dubias test failed for reset %d", w.Checked)
-		}
-		log.Printf("[QuotaMonitor] account=%d reset=%d decision=%s model=%s", a.ID, w.Checked, result.Decision, result.Prediction)
-		if result.Decision != "scored" || result.Prediction != "gpt-5.6-luna" {
-			return nil
-		}
-		w.Disable = true
-		if err := saveQuotaState(path, w); err != nil {
-			log.Printf("[QuotaMonitor] persist verdict: %v", err)
 		}
 	}
-	if w.Disable {
-		if err := m.repo.SetSchedulable(ctx, a.ID, false); err != nil {
+	for len(w.Pending) > 0 {
+		if err := m.send("sub2api Dubias 调度变更", w.Pending[0]); err != nil {
 			return err
 		}
-		w.Disable, w.Notify = false, true
+		w.Pending = w.Pending[1:]
 		if err := saveQuotaState(path, w); err != nil {
 			return err
 		}
 	}
-	body := fmt.Sprintf("账号 %s（ID %d）在 %s 五小时额度重置后，Dubias 请求 %s，识别为 gpt-5.6-luna，已关闭调度。请人工复核。", a.Name, a.ID, time.Unix(w.Checked, 0).Format(time.RFC3339), monitorModel)
-	if err := m.send("sub2api Dubias 模型异常，已关闭账号调度", body); err != nil {
+	return nil
+}
+
+func (m quotaMonitor) runDubias(ctx context.Context, a *Account, now time.Time, since, path string, w *dubiasWatch) error {
+	oldFive, oldWeek := w.Five, w.Week
+	five, _ := openAICodexWindowResetAt(a.Extra, "5h")
+	week, _ := openAICodexWindowResetAt(a.Extra, "7d")
+	changed := w.Since != since || w.Scheduled != a.Schedulable
+	if w.Since != since {
+		start, err := time.Parse(time.RFC3339Nano, since)
+		if err != nil {
+			return fmt.Errorf("invalid monitor start")
+		}
+		*w = dubiasWatch{Since: since, Last: start.Unix(), Scheduled: a.Schedulable, Pending: w.Pending}
+		// Include a deadline crossed between enabling and the first cron tick.
+		updated, _ := parseTime(a.GetExtraString("codex_usage_updated_at"))
+		if five.After(updated) {
+			w.Five.observe(five.Unix(), start.Unix())
+		}
+		if week.After(updated) {
+			w.Week.observe(week.Unix(), start.Unix())
+		}
+	} else if changed {
+		w.Last, w.Scheduled = now.Unix(), a.Schedulable
+	}
+
+	fiveDue := w.Five.observe(five.Unix(), now.Unix())
+	weekDue := w.Week.observe(week.Unix(), now.Unix())
+	interval := 2 * time.Hour
+	if a.Schedulable {
+		interval = 5 * time.Minute
+	}
+	if !fiveDue && !weekDue && now.Unix()-w.Last < int64(interval/time.Second) {
+		if changed || oldFive != w.Five || oldWeek != w.Week {
+			return saveQuotaState(path, w)
+		}
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	w.Notify = false
+	// Claim before the billed request. Coincident reset and timer events share a probe.
+	w.Last = now.Unix()
+	if err := saveQuotaState(path, w); err != nil {
+		return err
+	}
+	result, err := m.probe(ctx, a.ID, monitorModel)
+	if err != nil || result == nil {
+		return fmt.Errorf("Dubias test failed")
+	}
+	log.Printf("[QuotaMonitor] account=%d decision=%s model=%s", a.ID, result.Decision, result.Prediction)
+	if result.Decision != "scored" {
+		return nil
+	}
+	enable := result.Prediction == monitorModel
+	if (!enable && result.Prediction != "gpt-5.6-luna") || enable == a.Schedulable {
+		return nil
+	}
+	// A probe can take minutes. Respect changes made during the request.
+	current, err := m.repo.GetByID(ctx, a.ID)
+	if err != nil {
+		return err
+	}
+	if !current.IsActive() || !current.IsOpenAI() || current.GetExtraString(DubiasMonitorSince) != since || current.Schedulable == enable {
+		return nil
+	}
+	if err := m.repo.SetSchedulable(ctx, a.ID, enable); err != nil {
+		return err
+	}
+	action := "关闭"
+	if enable {
+		action = "开启"
+	}
+	w.Scheduled = enable
+	w.Pending = append(w.Pending, fmt.Sprintf("账号 %s（ID %d），%s 发起 Dubias 检测，请求 %s，识别为 %s，已%s调度。", current.Name, a.ID, now.Format(time.RFC3339), monitorModel, result.Prediction, action))
 	return saveQuotaState(path, w)
 }

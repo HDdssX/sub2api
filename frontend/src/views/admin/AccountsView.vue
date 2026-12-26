@@ -305,9 +305,23 @@
             </div>
           </template>
           <template #cell-schedulable="{ row }">
-            <button @click="handleToggleSchedulable(row)" :disabled="togglingSchedulable === row.id" class="relative inline-flex h-5 w-9 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 dark:focus:ring-offset-dark-800" :class="[row.schedulable ? 'bg-primary-500 hover:bg-primary-600' : 'bg-gray-200 hover:bg-gray-300 dark:bg-dark-600 dark:hover:bg-dark-500']" :title="row.schedulable ? t('admin.accounts.schedulableEnabled') : t('admin.accounts.schedulableDisabled')">
-              <span class="pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out" :class="[row.schedulable ? 'translate-x-4' : 'translate-x-0']" />
-            </button>
+            <div class="flex items-center gap-2">
+              <button @click="handleToggleSchedulable(row)" :disabled="togglingSchedulable === row.id" class="relative inline-flex h-5 w-9 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 dark:focus:ring-offset-dark-800" :class="[row.schedulable ? 'bg-primary-500 hover:bg-primary-600' : 'bg-gray-200 hover:bg-gray-300 dark:bg-dark-600 dark:hover:bg-dark-500']" :title="row.schedulable ? t('admin.accounts.schedulableEnabled') : t('admin.accounts.schedulableDisabled')">
+                <span class="pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out" :class="[row.schedulable ? 'translate-x-4' : 'translate-x-0']" />
+              </button>
+              <button
+                v-if="row.platform === 'openai' && !row.extra?.synthetic_ui_test"
+                type="button"
+                role="switch"
+                :aria-checked="!!row.extra?.dubias_monitor_since"
+                :aria-label="t('admin.accounts.dubiasMonitor')"
+                :title="t('admin.accounts.dubiasMonitor')"
+                :disabled="pendingDubias.has(row.id)"
+                class="rounded-full border px-2 py-0.5 text-xs font-medium disabled:opacity-50"
+                :class="row.extra?.dubias_monitor_since ? 'border-teal-600 bg-teal-600 text-white' : 'border-gray-300 text-gray-500 dark:border-dark-500 dark:text-gray-400'"
+                @click.stop="toggleDubiasMonitor(row)"
+              >Dubias</button>
+            </div>
           </template>
           <template #cell-today_stats="{ row }">
             <AccountTodayStatsCell
@@ -2583,6 +2597,21 @@ const confirmCreateSparkShadow = async () => {
 }
 const handleDelete = (a: Account) => { deletingAcc.value = a; showDeleteDialog.value = true }
 const confirmDelete = async () => { if(!deletingAcc.value) return; try { await adminAPI.accounts.delete(deletingAcc.value.id); showDeleteDialog.value = false; deletingAcc.value = null; reload() } catch (error) { console.error('Failed to delete account:', error) } }
+const pendingDubias = ref(new Set<number>())
+const toggleDubiasMonitor = async (a: Account) => {
+  pendingDubias.value.add(a.id)
+  try {
+    const since = await adminAPI.accounts.setDubiasMonitor(a.id, !a.extra?.dubias_monitor_since)
+    accounts.value = accounts.value.map(row => row.id === a.id
+      ? { ...row, extra: { ...row.extra, dubias_monitor_since: since } }
+      : row)
+    enterAutoRefreshSilentWindow()
+  } catch {
+    appStore.showError(t('admin.accounts.dubiasMonitorFailed'))
+  } finally {
+    pendingDubias.value.delete(a.id)
+  }
+}
 const handleToggleSchedulable = async (a: Account) => {
   const nextSchedulable = !a.schedulable
   togglingSchedulable.value = a.id
