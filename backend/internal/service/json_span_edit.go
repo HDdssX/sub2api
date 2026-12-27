@@ -3,8 +3,6 @@ package service
 import (
 	"cmp"
 	"slices"
-
-	"github.com/tidwall/gjson"
 )
 
 // jsonSpanEdit 表示将请求体 body[start:end]（原内容必须与 originalRaw 一致）替换为 replacement。
@@ -13,21 +11,6 @@ type jsonSpanEdit struct {
 	end         int
 	originalRaw string
 	replacement string
-}
-
-// newJSONSpanEdit 从同一份 body 的零拷贝 gjson 视图节点构造单处字节区间替换。
-// 注意：gjson 对计算型结果（如 # 计数或修饰符）会将 Index 置为 0，而所有嵌套在对象/数组内的
-// 真实字段与元素节点起始偏移均满足 Index >= 1，因此显式拒绝 Index <= 0 以防误覆盖首字节。
-func newJSONSpanEdit(target gjson.Result, replacement string) (jsonSpanEdit, bool) {
-	if target.Index <= 0 || len(target.Raw) == 0 {
-		return jsonSpanEdit{}, false
-	}
-	return jsonSpanEdit{
-		start:       target.Index,
-		end:         target.Index + len(target.Raw),
-		originalRaw: target.Raw,
-		replacement: replacement,
-	}, true
 }
 
 func compareJSONSpanEditStart(a, b jsonSpanEdit) int {

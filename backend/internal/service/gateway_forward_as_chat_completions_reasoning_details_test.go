@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -176,7 +177,7 @@ func TestChatReasoningDetails_NonAnthropicPathKeepsLegacyConversion(t *testing.T
 		{"role":"assistant","content":"checking","reasoning_content":"summary",
 		 "reasoning_details":[` + thinkingDetailJSON + `,` + redactedDetailJSON + `]}]}`)
 
-	converted, err := convertLegacyResponsesMessages(nil, body)
+	converted, err := convertLegacyResponsesMessages(nil, body, "gpt-5.1")
 	require.NoError(t, err)
 	input, err := json.Marshal(converted.input)
 	require.NoError(t, err)
@@ -867,4 +868,15 @@ func TestThinkingBlockDeletionsLargePayloadAllocation(t *testing.T) {
 	require.True(t, gjson.ValidBytes(out))
 	require.Equal(t, turnCount, strings.Count(string(out), `{"role":"assistant","content":[{"type":"text","text":"m"}]}`))
 	require.Less(t, allocated, uint64(16*len(body)))
+}
+
+func measureTotalAllocBytes(fn func()) uint64 {
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	fn()
+	runtime.ReadMemStats(&after)
+	if after.TotalAlloc < before.TotalAlloc {
+		return 0
+	}
+	return after.TotalAlloc - before.TotalAlloc
 }

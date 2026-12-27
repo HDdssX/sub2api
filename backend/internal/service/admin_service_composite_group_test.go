@@ -252,10 +252,10 @@ func TestAdminService_CreateFlowGroupModelsListCandidatesIncludeConfiguredAccoun
 			},
 			{
 				ID:       3,
-				Platform: PlatformOllamaCloud,
+				Platform: PlatformGemini,
 				Type:     AccountTypeAPIKey,
-				Extra: map[string]any{
-					OllamaCloudAllowedModelsExtraKey: []any{"qwen3-coder-plus"},
+				Credentials: map[string]any{
+					"model_mapping": map[string]any{"gemini-custom": "gemini-2.5-pro"},
 				},
 			},
 		},
@@ -269,10 +269,10 @@ func TestAdminService_CreateFlowGroupModelsListCandidatesIncludeConfiguredAccoun
 		require.NotContains(t, candidates, "deepseek-reasoner-custom")
 	})
 
-	t.Run("system-one platform id=0 includes allowed_models", func(t *testing.T) {
-		candidates, err := svc.GetGroupModelsListCandidates(context.Background(), 0, PlatformOllamaCloud)
+	t.Run("Gemini id=0 includes configured model mappings", func(t *testing.T) {
+		candidates, err := svc.GetGroupModelsListCandidates(context.Background(), 0, PlatformGemini)
 		require.NoError(t, err)
-		require.Contains(t, candidates, "qwen3-coder-plus")
+		require.Contains(t, candidates, "gemini-custom")
 	})
 
 	t.Run("composite platform id=0 includes all concrete platform account models", func(t *testing.T) {
@@ -280,7 +280,7 @@ func TestAdminService_CreateFlowGroupModelsListCandidatesIncludeConfiguredAccoun
 		require.NoError(t, err)
 		require.Contains(t, candidates, "gpt-custom-create")
 		require.Contains(t, candidates, "deepseek-reasoner-custom")
-		require.Contains(t, candidates, "qwen3-coder-plus")
+		require.Contains(t, candidates, "gemini-custom")
 	})
 
 	t.Run("restricted scoped admin key id=0 returns default catalog only", func(t *testing.T) {

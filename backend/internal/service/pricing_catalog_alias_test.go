@@ -51,9 +51,10 @@ func TestPricingCatalogAliases(t *testing.T) {
 	billing := NewBillingService(cfg, svc)
 	require.False(t, billing.HasIdentifiedTokenPricing("image-alias"))
 	for alias, target := range map[string]string{"models/gemini-4-helium": "gemini-helium", "gpt-astra-latest": "gpt-6.3-astra"} {
-		require.True(t, billing.HasIdentifiedPositiveTokenPricing(alias))
+		require.True(t, billing.HasIdentifiedTokenPricing(alias))
 		a, err := billing.GetModelPricing(alias)
 		require.NoError(t, err)
+		require.Positive(t, a.InputPricePerToken+a.OutputPricePerToken)
 		b, err := billing.GetModelPricing(target)
 		require.NoError(t, err)
 		require.Equal(t, b.InputPricePerToken, a.InputPricePerToken)
