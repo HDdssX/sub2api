@@ -7125,7 +7125,7 @@ const createOpenAIOAuthAccount = async (
       extra: withUpstreamRequestIdHeader(extra),
       proxy_id: proxyId,
       concurrency: preset ? 4 : resolvedConcurrency.value,
-      load_factor: form.load_factor ?? undefined,
+      load_factor: resolvedLoadFactor.value ?? undefined,
       priority: resolvedPriority.value,
       rate_multiplier: resolvedRateMultiplier.value,
       group_ids: preset ? [preset.groupId] : form.group_ids,
