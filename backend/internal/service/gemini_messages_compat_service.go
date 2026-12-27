@@ -1140,7 +1140,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 	// Some Gemini upstreams validate tool call parts strictly; ensure any `functionCall` part includes a
 	// `thoughtSignature` to avoid frequent INVALID_ARGUMENT 400s. Skip Claude models, which reject
 	// Gemini's dummy thoughtSignature.
-	if !isClaudeModelName(mappedModel) {
+	if !isClaudeAnthropicModel(mappedModel) {
 		body = ensureGeminiFunctionCallThoughtSignatures(body)
 	}
 
@@ -3896,10 +3896,6 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 					resultPositions = append(resultPositions, len(parts))
 					resultIDs = append(resultIDs, toolUseID)
 					parts = append(parts, map[string]any{"functionResponse": response})
-				case "document":
-					if encoded, err := json.Marshal(bm); err == nil {
-						parts = append(parts, map[string]any{"text": string(encoded)})
-					}
 				case "image":
 					if src, ok := bm["source"].(map[string]any); ok {
 						if srcType, _ := src["type"].(string); srcType == "base64" {

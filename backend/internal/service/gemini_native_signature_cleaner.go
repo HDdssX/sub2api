@@ -14,7 +14,7 @@ func GeminiNativeAllowsDummyThoughtSignature(account *Account, requestedModel st
 	if targetModel == "" {
 		targetModel = requestedModel
 	}
-	return !isClaudeModelName(targetModel)
+	return !isClaudeAnthropicModel(targetModel)
 }
 
 func resolveGeminiNativeTargetModel(account *Account, requestedModel string, body []byte) string {

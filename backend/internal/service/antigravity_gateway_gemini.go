@@ -149,7 +149,7 @@ func (s *AntigravityGatewayService) ForwardGemini(ctx context.Context, c *gin.Co
 	// models to Anthropic, which requires tool_use.id, so fill them in (#9481).
 	baseInjectedBody := ensureGeminiFunctionCallIDs(injectedBody)
 	injectedBody = baseInjectedBody
-	if !isClaudeModelName(mappedModel) {
+	if !isClaudeAnthropicModel(mappedModel) {
 		injectedBody = ensureGeminiFunctionCallThoughtSignatures(baseInjectedBody)
 	}
 
@@ -215,7 +215,7 @@ func (s *AntigravityGatewayService) ForwardGemini(ctx context.Context, c *gin.Co
 				logger.LegacyPrintf("service.antigravity_gateway", "[Antigravity] Model not found (%s), retrying with fallback model %s (account: %s)", mappedModel, fallbackModel, account.Name)
 
 				fallbackBody := baseInjectedBody
-				if !isClaudeModelName(fallbackModel) {
+				if !isClaudeAnthropicModel(fallbackModel) {
 					fallbackBody = ensureGeminiFunctionCallThoughtSignatures(baseInjectedBody)
 				}
 				fallbackWrapped, err := s.wrapV1InternalRequest(projectID, fallbackModel, fallbackBody)
@@ -244,7 +244,7 @@ func (s *AntigravityGatewayService) ForwardGemini(ctx context.Context, c *gin.Co
 		if resp.StatusCode == http.StatusBadRequest &&
 			s.settingService != nil &&
 			s.settingService.IsSignatureRectifierEnabled(ctx) &&
-			!isClaudeModelName(mappedModel) &&
+			!isClaudeAnthropicModel(mappedModel) &&
 			isSignatureRelatedError(signatureCheckBody) &&
 			bytes.Contains(injectedBody, []byte(`"thoughtSignature"`)) {
 			upstreamMsg := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractAntigravityErrorMessage(signatureCheckBody)))
