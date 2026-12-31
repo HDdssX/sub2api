@@ -115,6 +115,7 @@ func TestSelectAccountWithLoadAwareness_UpstreamRestrictionRejectsWhenAllAccount
 	result, err := f.svc.SelectAccountWithLoadAwareness(f.ctx, &f.groupID, "", "claude-fable-5-1", nil, "", 0)
 	require.ErrorIs(t, err, ErrNoAvailableAccounts)
 	require.ErrorContains(t, err, "channel pricing restriction")
+	require.ErrorIs(t, err, ErrChannelModelRestricted)
 	require.Nil(t, result)
 	require.Equal(t, 0, f.concurrencyCache.acquireAccountCalls, "没有合规候选时不应尝试占用任何账号槽位")
 }

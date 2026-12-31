@@ -22,6 +22,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -107,7 +108,7 @@ const (
 
 // isOpenAIImageModel checks if the model is an OpenAI image generation model (e.g. gpt-image-2).
 func isOpenAIImageModel(model string) bool {
-	return strings.HasPrefix(strings.ToLower(model), "gpt-image-")
+	return IsGPTImageGenerationModel(model)
 }
 
 func isGrokVideoGenerationModel(model string) bool {
@@ -215,8 +216,7 @@ func (s *AccountTestService) FetchOpenAIAccountModels(ctx context.Context, accou
 		}
 	}
 	// Codex discovery lists Responses drivers, not image_generation tool models.
-	// Add locally supported image choices only to the OAuth test picker; keep the
-	// shared upstream catalog and API-key discovery authoritative.
+	// Add locally supported image choices for OAuth accounts.
 	if account != nil && account.IsOpenAIOAuthLike() {
 		passthrough := account.IsOpenAIPassthroughEnabled()
 		seen := make(map[string]bool, len(payload.Data))
@@ -254,7 +254,78 @@ func (s *AccountTestService) FetchOpenAIAccountModels(ctx context.Context, accou
 			seen[publicID] = true
 		}
 	}
+	// OpenAI-compatible API-key upstreams sometimes list only text models while
+	// still serving the GPT image models the account explicitly maps. Add back
+	// just those configured image entries; unlike OAuth manifests, an API-key
+	// upstream catalog stays authoritative for everything the account did not
+	// configure.
+	if account != nil && account.IsOpenAIApiKey() {
+		seen := make(map[string]struct{}, len(payload.Data))
+		for _, model := range payload.Data {
+			seen[model.ID] = struct{}{}
+		}
+		payload.Data = append(payload.Data, openAIAPIKeySupplementImageModels(account, seen)...)
+	}
 	return payload.Data, nil
+}
+
+// openAIAPIKeySupplementImageModels returns GPT image models that an API-key
+// account explicitly configured but its upstream /v1/models catalog omitted.
+// OpenAI-compatible upstreams often list only their text models while still
+// serving image generation, leaving the test picker without a selectable entry.
+//
+// Only exact mapping keys are considered, so an account's picker never grows
+// models it did not configure. With filtered passthrough the mapping keys are
+// the account allowlist and passthrough sends the public name unchanged, so the
+// key itself decides whether it is an image model. Without filtered passthrough
+// the mapping target does. Plain passthrough ignores the mapping entirely and
+// stays catalog-only.
+func openAIAPIKeySupplementImageModels(account *Account, seen map[string]struct{}) []openai.Model {
+	if account == nil || !account.IsOpenAIApiKey() {
+		return nil
+	}
+	passthrough := account.IsOpenAIPassthroughEnabled()
+	if passthrough && !account.IsOpenAIPassthroughModelFilterEnabled() {
+		return nil
+	}
+	mapping := account.GetModelMapping()
+	if len(mapping) == 0 {
+		return nil
+	}
+	if seen == nil {
+		seen = make(map[string]struct{})
+	}
+	publicIDs := make([]string, 0, len(mapping))
+	for rawKey := range mapping {
+		publicID := strings.TrimSpace(rawKey)
+		if publicID == "" || strings.Contains(publicID, "*") {
+			continue
+		}
+		publicIDs = append(publicIDs, publicID)
+	}
+	sort.Strings(publicIDs)
+	supplemented := make([]openai.Model, 0, len(publicIDs))
+	for _, publicID := range publicIDs {
+		if _, exists := seen[publicID]; exists {
+			continue
+		}
+		target := publicID
+		if !passthrough {
+			target = strings.TrimSpace(account.GetMappedModel(publicID))
+		}
+		if !IsGPTImageGenerationModel(target) || !account.IsModelSupported(publicID) {
+			continue
+		}
+		supplemented = append(supplemented, openai.Model{
+			ID:          publicID,
+			Object:      "model",
+			Type:        "model",
+			OwnedBy:     "openai",
+			DisplayName: openaiCodexDisplayName(publicID),
+		})
+		seen[publicID] = struct{}{}
+	}
+	return supplemented
 }
 
 // NewAccountTestService creates a new AccountTestService
@@ -877,16 +948,23 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 	mode = normalizeAccountTestMode(mode)
 
 	// Default to openai.DefaultTestModel for OpenAI testing
-	testModelID := modelID
+	testModelID := strings.TrimSpace(modelID)
 	if testModelID == "" {
 		testModelID = openai.DefaultTestModel
 	}
 
 	// Align test routing with gateway behavior: OpenAI accounts apply normal
-	// account model mapping. Native remote compaction v2 rides the ordinary
-	// /responses wire and does NOT apply the legacy compact-only mapping
-	// (post-#5641 semantics: compact_model_mapping is /responses/compact-only).
-	testModelID = account.GetMappedModel(testModelID)
+	// account model mapping unless passthrough is enabled (passthrough only
+	// replaces authentication and preserves the request model; filtered
+	// passthrough uses mapping keys solely as an allowlist). Native remote
+	// compaction v2 rides the ordinary /responses wire and does NOT apply the
+	// legacy compact-only mapping (post-#5641 semantics: compact_model_mapping
+	// is /responses/compact-only).
+	if account != nil && !account.IsOpenAIPassthroughEnabled() {
+		if mapped := strings.TrimSpace(account.GetMappedModel(testModelID)); mapped != "" {
+			testModelID = mapped
+		}
+	}
 	if mode == AccountTestModeCompact {
 		return s.testOpenAICompactConnection(c, account, testModelID)
 	}

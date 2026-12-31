@@ -37,6 +37,7 @@ func TestOpenAISelectAccountForModelWithExclusions_ChannelMappedRestrictionRejec
 	_, err := svc.SelectAccountForModelWithExclusions(context.Background(), &groupID, "", "gpt-4.1", nil)
 	require.ErrorIs(t, err, ErrNoAvailableAccounts)
 	require.Contains(t, err.Error(), "channel pricing restriction")
+	require.ErrorIs(t, err, ErrChannelModelRestricted)
 }
 
 func TestOpenAISelectAccountForModelWithExclusions_UpstreamRestrictionSkipsDisallowedAccount(t *testing.T) {
